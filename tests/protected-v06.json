@@ -1,0 +1,14 @@
+{
+  "config/core.json": "450c2d2c36af58d950f7d79159c55835057ba7a3e266e331cda26bff1608896d",
+  "config/policy.json": "845407a1930ee9df78252be21c57ebda4aacecc9cf3b65ad62a429d555463a06",
+  "ugin/security.py": "dd577efd4b7d64fb1c5231a3364c7eb8b92bc4d8bf805cda62eec56990f93d51",
+  "ugin/defender.py": "1aaf251cbfdc94318c10b91fd5ecdda9517286c224de81027466a0d1a7bd2186",
+  "ugin/probes.py": "46b567f53d69dd700180b22da648fdf51a4453a7473d1db894881bbc95ecb5e7",
+  "ugin/neural_lab.py": "5f46249780bdbd3a3c3d0489091834f7f3dc5a67716403d407910638fc482f99",
+  "ugin/structure_policy.py": "01d48f298f1f951f722612ea92f96893ef2f207bf1377d8af27f99eec1fc1686",
+  "ugin/training_policy.py": "2e7832b5e2ad1140966c25defd1361b4d4b8153b9350517e97df585bae17cb88",
+  "ugin/common.py": "f3a02fc2ab96b0847cad71afcab7d62abd7c03f75ea2fc4bdf9ab7a62f3f674e",
+  "ugin/tools.py": "ca1d9ff16426aba4e8ac74b49d337f575e21b496f71e7b11a80112a900e86c67",
+  "ugin/research_capabilities.py": "68940493d487621ade9842e2898929653389a79c93d8593e690d4781adcb026e",
+  "ugin/worlds.py": "08feaf74e63105569de4883bca25e7081b83288032913afadf4c2151fc72ae43"
+}

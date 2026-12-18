@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "prerequisites": {
+    "Biologie": ["Chemie"],
+    "Chemie": ["Mathematik", "Physik"],
+    "Physik": ["Mathematik"],
+    "Programmierung": ["Logik"],
+    "Psychologie": ["Statistik", "Sprache"],
+    "Statistik": ["Mathematik"],
+    "Wahrscheinlichkeit": ["Mathematik"],
+    "Wirtschaft": ["Mathematik", "Statistik"]
+  }
+}

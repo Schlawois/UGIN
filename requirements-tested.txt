@@ -1,0 +1,2 @@
+# Tatsächlich verwendete und separat auf bekannte Schwachstellen geprüfte Laufzeitabhängigkeit.
+numpy==1.26.4

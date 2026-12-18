@@ -1,0 +1,8 @@
+{
+  "width": 32,
+  "layers": 2,
+  "heads": 4,
+  "context": 128,
+  "expansion": 3,
+  "checkpoint_blocks": false
+}

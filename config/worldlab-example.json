@@ -1,0 +1,19 @@
+{
+  "size": 3,
+  "min_size": 3,
+  "max_size": 6,
+  "train_worlds": 8,
+  "test_worlds": 3,
+  "max_steps": 32,
+  "updates": 20,
+  "repeats": 1,
+  "cycles": 3,
+  "seconds": 60,
+  "auto": true,
+  "from_zero": false,
+  "variants": [
+    "policy",
+    "lookahead",
+    "layer"
+  ]
+}

@@ -1,0 +1,49 @@
+[Unit]
+Description=UGIN OneBrain – unprivilegierter lernender Kern
+After=ugin-usd.service
+Requires=ugin-usd.service
+
+[Service]
+Type=simple
+User=ugin-brain
+Group=ugin-ui
+SupplementaryGroups=ugin-ipc
+Environment=PYTHONPATH=/opt/ugin-onebrain-0.19.0
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/opt/ugin-onebrain-0.19.0
+ExecStart=/usr/bin/python3 -m ugin brain --system --state /var/lib/ugin-brain --config /etc/ugin --socket /run/ugin-brain/api.sock --usd-socket /run/ugin-usd/api.sock --owner-uid @OWNER_UID@
+RuntimeDirectory=ugin-brain
+RuntimeDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/ugin-brain /run/ugin-brain
+InaccessiblePaths=/var/lib/ugin-usd /var/lib/ugin-suu
+MemoryMax=768M
+CPUQuota=100%
+TasksMax=32
+LimitCORE=0
+LimitFSIZE=256M
+TimeoutStopSec=20
+KillMode=control-group
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

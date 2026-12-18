@@ -1,0 +1,18 @@
+{
+  "plan_strategy": "frontier",
+  "plan_depth": 5,
+  "plan_width": 4,
+  "plan_nodes": 32,
+  "switch_bits": 4,
+  "switch_min_bits": 3,
+  "switch_max_bits": 5,
+  "train_worlds": 4,
+  "test_worlds": 4,
+  "max_steps": 16,
+  "updates": 10,
+  "seconds": 60,
+  "auto": true,
+  "cycles": 2,
+  "variants": ["adaptive"],
+  "preview_mode": "adaptive"
+}

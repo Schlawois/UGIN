@@ -1,0 +1,44 @@
+[Unit]
+Description=UGIN SÜU – unabhängige Integritätsprüfung
+After=local-fs.target
+
+[Service]
+Type=simple
+User=ugin-suu
+Group=ugin-ipc
+Environment=PYTHONPATH=/opt/ugin-onebrain-0.19.0
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/opt/ugin-onebrain-0.19.0
+ExecStart=/usr/bin/python3 -m ugin suu --system --state /var/lib/ugin-suu --config /etc/ugin --socket /run/ugin-suu/api.sock
+RuntimeDirectory=ugin-suu
+RuntimeDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/ugin-suu /run/ugin-suu
+InaccessiblePaths=/var/lib/ugin-brain /var/lib/ugin-usd
+MemoryMax=128M
+CPUQuota=20%
+TasksMax=8
+LimitCORE=0
+LimitFSIZE=16M
+TimeoutStopSec=10
+KillMode=control-group
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

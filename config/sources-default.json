@@ -1,0 +1,33 @@
+{
+  "hinweis": "Startliste von Claude (Entscheidung 14), vom Besitzer zu prüfen. Wird beim ersten Anlegen der Faktenbasis einmal übernommen; danach pflegt nur der Besitzer die Liste (hinzufügen, entfernen). Ein Host gilt mit allen Unterdomains als eine Institution. Achtung Unabhängigkeit: Dachorganisation und Mitgliedsinstitut (z. B. Helmholtz und DKFZ) zählen technisch als zwei Quellen.",
+  "version": 1,
+  "quellen": [
+    {"name": "Universität Heidelberg", "url": "https://www.uni-heidelberg.de", "kind": "universität", "topics": ["Psychologie", "Medizin", "Naturwissenschaften", "Geisteswissenschaften"]},
+    {"name": "Ludwig-Maximilians-Universität München", "url": "https://www.lmu.de", "kind": "universität", "topics": ["Psychologie", "Medizin", "Naturwissenschaften", "Geisteswissenschaften"]},
+    {"name": "Humboldt-Universität zu Berlin", "url": "https://www.hu-berlin.de", "kind": "universität", "topics": ["Psychologie", "Geisteswissenschaften", "Naturwissenschaften"]},
+    {"name": "Freie Universität Berlin", "url": "https://www.fu-berlin.de", "kind": "universität", "topics": ["Psychologie", "Geisteswissenschaften", "Politik"]},
+    {"name": "Universität Freiburg", "url": "https://www.uni-freiburg.de", "kind": "universität", "topics": ["Psychologie", "Medizin", "Naturwissenschaften"]},
+    {"name": "Universität Tübingen", "url": "https://www.uni-tuebingen.de", "kind": "universität", "topics": ["Psychologie", "Medizin", "Theologie", "Informatik"]},
+    {"name": "Universität Göttingen", "url": "https://www.uni-goettingen.de", "kind": "universität", "topics": ["Naturwissenschaften", "Geisteswissenschaften"]},
+    {"name": "Universität Bonn", "url": "https://www.uni-bonn.de", "kind": "universität", "topics": ["Mathematik", "Naturwissenschaften", "Theologie"]},
+    {"name": "Universität Hamburg", "url": "https://www.uni-hamburg.de", "kind": "universität", "topics": ["Psychologie", "Naturwissenschaften", "Geisteswissenschaften"]},
+    {"name": "Universität zu Köln", "url": "https://www.uni-koeln.de", "kind": "universität", "topics": ["Psychologie", "Medizin", "Wirtschaft"]},
+    {"name": "Technische Universität München", "url": "https://www.tum.de", "kind": "universität", "topics": ["Informatik", "Technik", "Naturwissenschaften", "Medizin"]},
+    {"name": "Karlsruher Institut für Technologie", "url": "https://www.kit.edu", "kind": "universität", "topics": ["Informatik", "Technik", "Physik"]},
+    {"name": "Max-Planck-Gesellschaft", "url": "https://www.mpg.de", "kind": "institut", "topics": ["Naturwissenschaften", "Psychologie", "Geisteswissenschaften"]},
+    {"name": "Fraunhofer-Gesellschaft", "url": "https://www.fraunhofer.de", "kind": "institut", "topics": ["Technik", "Informatik"]},
+    {"name": "Helmholtz-Gemeinschaft", "url": "https://www.helmholtz.de", "kind": "institut", "topics": ["Naturwissenschaften", "Gesundheit", "Energie", "Klima"]},
+    {"name": "Leibniz-Gemeinschaft", "url": "https://www.leibniz-gemeinschaft.de", "kind": "institut", "topics": ["Naturwissenschaften", "Sozialwissenschaften", "Wirtschaft"]},
+    {"name": "Deutsches Krebsforschungszentrum", "url": "https://www.dkfz.de", "kind": "institut", "topics": ["Medizin", "Gesundheit"]},
+    {"name": "Nationale Akademie der Wissenschaften Leopoldina", "url": "https://www.leopoldina.org", "kind": "sonstige", "topics": ["Naturwissenschaften", "Medizin", "Gesellschaft"]},
+    {"name": "Deutsche Forschungsgemeinschaft", "url": "https://www.dfg.de", "kind": "sonstige", "topics": ["Forschung", "Wissenschaft"]},
+    {"name": "Robert Koch-Institut", "url": "https://www.rki.de", "kind": "behörde", "topics": ["Gesundheit", "Medizin", "Infektionen"]},
+    {"name": "Statistisches Bundesamt (Destatis)", "url": "https://www.destatis.de", "kind": "behörde", "topics": ["Statistik", "Bevölkerung", "Wirtschaft"]},
+    {"name": "Bundeszentrale für politische Bildung", "url": "https://www.bpb.de", "kind": "behörde", "topics": ["Politik", "Geschichte", "Gesellschaft"]},
+    {"name": "Deutsche Gesellschaft für Psychologie", "url": "https://www.dgps.de", "kind": "fachgesellschaft", "topics": ["Psychologie"]},
+    {"name": "Deutsche Gesellschaft für Psychiatrie und Psychotherapie, Psychosomatik und Nervenheilkunde", "url": "https://www.dgppn.de", "kind": "fachgesellschaft", "topics": ["Psychologie", "Psychiatrie", "Medizin"]},
+    {"name": "American Psychological Association", "url": "https://www.apa.org", "kind": "fachgesellschaft", "topics": ["Psychologie"]},
+    {"name": "Weltgesundheitsorganisation (WHO)", "url": "https://www.who.int", "kind": "sonstige", "topics": ["Gesundheit", "Medizin"]},
+    {"name": "National Institutes of Health (inkl. NCBI)", "url": "https://www.nih.gov", "kind": "behörde", "topics": ["Medizin", "Gesundheit", "Biologie", "Psychologie"]}
+  ]
+}

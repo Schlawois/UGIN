@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+.mypy_cache/
+.ruff_cache/
+# private Laufdaten, Schlüssel und lokale Interpreterwahl
+UGINDATA/
+.training-python
+work/
+# startfertiger Stick-Ordner mit Laufzeiten (Gigabytes, enthält einen Stick-Schlüssel)
+substitute/

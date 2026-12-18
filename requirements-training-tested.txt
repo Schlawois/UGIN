@@ -1,0 +1,3 @@
+# Linux CPU test environment; select the appropriate official PyTorch build for other devices.
+torch==2.14.1
+numpy==1.26.4

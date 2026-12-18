@@ -1,0 +1,44 @@
+[Unit]
+Description=UGIN USD – unabhängiger Berechtigungsdienst
+After=ugin-suu.service network.target
+Requires=ugin-suu.service
+
+[Service]
+Type=simple
+User=ugin-usd
+Group=ugin-ipc
+SupplementaryGroups=ugin-ui
+Environment=PYTHONPATH=/opt/ugin-onebrain-0.19.0
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/opt/ugin-onebrain-0.19.0
+ExecStart=/usr/bin/python3 -m ugin usd --system --state /var/lib/ugin-usd --config /etc/ugin --socket /run/ugin-usd/api.sock --suu-socket /run/ugin-suu/api.sock --brain-uid @BRAIN_UID@ --admin-uid 0 --owner-uid @OWNER_UID@
+RuntimeDirectory=ugin-usd
+RuntimeDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/ugin-usd /run/ugin-usd
+InaccessiblePaths=/var/lib/ugin-brain /var/lib/ugin-suu
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=24
+LimitCORE=0
+LimitFSIZE=128M
+TimeoutStopSec=20
+KillMode=control-group
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

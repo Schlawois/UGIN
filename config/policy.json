@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": 2,
+  "approval_seconds": 300,
+  "max_attempts": 3,
+  "max_message_bytes": 65536,
+  "rate_per_minute": 40,
+  "public_research": true,
+  "allowed_outbound_hosts": [],
+  "allow_model_promotion": true,
+  "allow_generated_code": true,
+  "max_transfer_bytes": 262144,
+  "temperature_warn": 80,
+  "temperature_pause": 90,
+  "temperature_resume": 75,
+  "explanation": "Uploads und Nachrichten benötigen aktionsgebundene Admin-Freigabe und einen hier freigegebenen HTTPS-Zielhost. Standardmäßig sind keine solchen Hosts erlaubt. Keine Angriffswerkzeuge auf reale Ziele. Dauerhafte Modellstrukturfreigabe vom Besitzer beauftragt; widerrufbar. Keine zusätzlichen Kern-, Sicherheits-, Datei- oder Netzwerkrechte.",
+  "allow_autonomous_structure": true
+}

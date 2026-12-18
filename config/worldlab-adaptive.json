@@ -1,0 +1,24 @@
+{
+  "size": 3,
+  "min_size": 3,
+  "max_size": 6,
+  "train_worlds": 16,
+  "test_worlds": 3,
+  "max_steps": 32,
+  "updates": 20,
+  "seconds": 60,
+  "cycles": 3,
+  "auto": true,
+  "variants": [
+    "adaptive"
+  ],
+  "plan_depth": 4,
+  "plan_width": 3,
+  "plan_nodes": 24,
+  "use_memory": true,
+  "use_skills": true,
+  "memory_support": 2,
+  "skill_capacity": 64,
+  "skill_families": 2,
+  "preview_mode": "adaptive"
+}
