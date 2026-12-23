@@ -339,8 +339,17 @@ def _deficits(previous_report, train):
         return {}
 
 
-def _fallback(previous_report, train, last=None):
+def _fallback(previous_report, train, last=None, unresponsive=frozenset()):
     deficits = _deficits(previous_report, train)
+    note = ""
+    # Owner 23.11.2026 (5b): domains without own progress yield the focus,
+    # unless no other domain has a deficit.
+    skipped = sorted(d for d in unresponsive if d in deficits and deficits[d][0] > 0)
+    rest = {d: v for d, v in deficits.items() if d not in unresponsive}
+    if skipped and any(v[0] > 0 for v in rest.values()):
+        deficits, note = rest, (
+            "; ohne eigenen Fortschritt in den letzten 3 Schwerpunktrunden übersprungen: "
+            + ", ".join(skipped))
     if deficits:
         worst = max(d[0] for d in deficits.values())
         if worst == 0:
@@ -351,7 +360,7 @@ def _fallback(previous_report, train, last=None):
         _, missed, total = deficits[focus]
         return focus, (
             "Kein offener Lernwunsch mit Lerndaten; größter Rückstand bei lösbaren "
-            f"Prüfaufgaben der letzten Prüfung ({missed} von {total} falsch): {focus}"
+            f"Prüfaufgaben der letzten Prüfung ({missed} von {total} falsch): {focus}{note}"
         )
     domains = previous_report
     for field in ("candidate", "domains"):  # tolerate truncated or foreign reports
@@ -371,7 +380,7 @@ def _fallback(previous_report, train, last=None):
     )
 
 
-def _choose(data, graph, previous_report, train, last=None):
+def _choose(data, graph, previous_report, train, last=None, unresponsive=frozenset()):
     skipped = []
     for item in data["wishes"]:
         if item["status"] == "mastered":
@@ -398,13 +407,14 @@ def _choose(data, graph, previous_report, train, last=None):
             return name, "wish", name, f"Lernwunsch {name}{note}"
         if name not in skipped:
             skipped.append(name)
-    focus, reason = _fallback(previous_report, train, last)
+    focus, reason = _fallback(previous_report, train, last, unresponsive)
     if skipped:
         reason += "; ohne Lerndaten übersprungen: " + ", ".join(skipped)
     return focus, "fallback" if focus else "none", None, reason
 
 
-def next_focus(home, state, previous_report, train_domains, default_path=None):
+def next_focus(home, state, previous_report, train_domains, default_path=None,
+               unresponsive=frozenset()):
     """Return (focus, reason). focus is always in train_domains or None.
 
     Deterministic for the same topics.json and inputs; the choice is recorded as
@@ -421,6 +431,7 @@ def next_focus(home, state, previous_report, train_domains, default_path=None):
             previous_report,
             train,
             last if isinstance(last, str) else None,
+            unresponsive,
         )
         pending = {
             "focus": focus,

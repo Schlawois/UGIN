@@ -7,7 +7,6 @@ from dataclasses import asdict
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torch.utils.checkpoint import checkpoint
 
 from .modelconfig import BOS, EOS, PAD, VOCAB, ModelConfig  # noqa: F401
 
@@ -109,15 +108,19 @@ class Block(nn.Module):
 
     def forward(self, x):
         batch, length, width = x.shape
-        q, k, v = (
+        qkv = (
             self.qkv(self.norm1(x))
             .view(batch, length, 3, self.heads, width // self.heads)
             .permute(2, 0, 3, 1, 4)
-            .unbind(0)
         )
-        attended = F.scaled_dot_product_attention(
-            rotate(q), rotate(k), v, is_causal=True
-        )
+        if torch.is_grad_enabled():  # training and its backward keep their path
+            q, k, v = qkv.unbind(0)
+            q, k = rotate(q), rotate(k)
+        else:
+            # q and k rotated in one call on their stacked view: the same
+            # elementwise ops per value with half the kernel launches.
+            (q, k), v = rotate(qkv[:2]).unbind(0), qkv[2]
+        attended = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         x = x + self.attention_out(
             attended.transpose(1, 2).reshape(batch, length, width)
         )
@@ -130,13 +133,12 @@ class Block(nn.Module):
         ``cache`` holds; ``table`` is the RoPE (cos, sin) of x's positions.
         Returns (x, new cache)."""
         batch, length, width = x.shape
-        q, k, v = (
+        qkv = (
             self.qkv(self.norm1(x))
             .view(batch, length, 3, self.heads, width // self.heads)
             .permute(2, 0, 3, 1, 4)
-            .unbind(0)
         )
-        q, k = rotate(q, table), rotate(k, table)
+        (q, k), v = rotate(qkv[:2], table).unbind(0), qkv[2]  # one call, as in forward()
         if cache is not None:
             k, v = torch.cat((cache[0], k), dim=2), torch.cat((cache[1], v), dim=2)
         attended = F.scaled_dot_product_attention(q, k, v, is_causal=cache is None)
@@ -166,6 +168,10 @@ class Model(nn.Module):
         if tokens.ndim != 2 or not 1 <= tokens.shape[1] <= self.config.context:
             raise ValueError("Sequence outside configured context")
         x = self.embedding(tokens)
+        if self.training and self.config.checkpoint_blocks:
+            # Imported only here: it pulls in sympy (~0.7 s at start-up), which
+            # review, calibrate, export and infer processes never use.
+            from torch.utils.checkpoint import checkpoint
         for block in self.blocks:
             x = (
                 checkpoint(block, x, use_reentrant=False)
@@ -174,7 +180,7 @@ class Model(nn.Module):
             )
         return F.linear(self.norm(x), self.embedding.weight)
 
-    @torch.no_grad()
+    @torch.inference_mode()
     def generate(self, tokens, max_new=128):
         if type(max_new) is not int or max_new < 0:
             raise ValueError("Invalid generation length")
@@ -187,21 +193,24 @@ class Model(nn.Module):
             self.config.context, self.config.width // self.config.heads, device
         )
         caches = [None] * len(self.blocks)
-        feed = values
+        feed = torch.tensor([values], device=device)
         # No silent left truncation: a longer context requires an explicit config.
         for _ in range(min(max_new, self.config.context - len(values) + 1)):
-            start = len(values) - len(feed)
+            start = len(values) - feed.shape[1]
             table = cos[start : len(values)], sin[start : len(values)]
-            x = self.embedding(torch.tensor([feed], device=device))
+            x = self.embedding(feed)
             for index, block in enumerate(self.blocks):
                 x, caches[index] = block.decode(x, caches[index], table)
             logits = F.linear(self.norm(x), self.embedding.weight)[0, -1].float()
             logits[BOS], logits[PAD] = -torch.inf, -torch.inf
-            token = int(logits.argmax())
+            best = logits.argmax()
+            token = int(best)
             values.append(token)
             if token == EOS:
                 break
-            feed = [token]
+            # The next input is the argmax already on the device, not a new
+            # upload of the same token.
+            feed = best.view(1, 1)
         return values[len(tokens) :]
 
     def _heir(self, result):

@@ -9,8 +9,10 @@ learner can pass every review. Values are pure functions of the level.
 
 import functools
 import hashlib
+import itertools
 import json
 import random
+import re
 
 from .curriculum import curriculum
 from .modeldata import ROUTE_PREFIX, ROUTING, ROUTING_QUESTION, family_type, prompt
@@ -311,9 +313,13 @@ def brackets(pairs):
     return walk("", 0, 0)
 
 
-def rows(level, extras=True, context=192, planning=(0, 0)):
+def rows(level, extras=True, context=192, planning=(0, 0), practice_mix=None):
     """The curriculum of ``level``; ``planning`` (stage, practice) adds the
-    harder chains and the new practice chains of the planning stages."""
+    harder chains and the new practice chains of the planning stages;
+    ``practice_mix`` (None: PRACTICE_MIX) picks the copy practice."""
+    mix = PRACTICE_MIX if practice_mix is None else practice_mix
+    if mix not in PRACTICE_MIXES:
+        raise ValueError(f"Unknown practice mix {mix!r}")
     original = curriculum(level)
     result = {}
 
@@ -436,13 +442,13 @@ def rows(level, extras=True, context=192, planning=(0, 0)):
             if fits(question, answer, PLANNING, context):  # up to 256 bytes
                 add(PLANNING, question, answer, family,
                     "UGIN planning of tasks for several experts")
-        for family, question, answer in _practice():
+        for family, question, answer in _practice_rows(mix):
             if fits(question, answer, PLANNING, context):
                 add(PLANNING, question, answer, family,
                     "UGIN copy practice for planning, made-up words and numbers")
         stage, practice = planning
         staged = [*(_harder() if stage >= 1 else ()),
-                  *(_new_chains(practice, stage) if practice else ())]
+                  *(_new_chains(practice, stage, mix) if practice else ())]
         for family, question, answer in _planning_rows(staged):
             if fits(question, answer, PLANNING, context):
                 add(PLANNING, question, answer, family,
@@ -558,6 +564,100 @@ def _practice():
     return tuple(result)
 
 
+# R13, owner decision 7 (23.11.2026): only as a test, behind a switch that
+# stays off. On the 1,971 held-out planning rows of pass 1 the core got
+# German spellings (doubled letters, sch, ch, ck, tz, ie, ei, au, eu, umlauts,
+# ß) wrong at 28 % against 12 % for plain made-up words, and copies of a
+# two-digit "plus" operand at 32 % against 7 %; the 17.11 practice has few
+# of either (83 such words, 81 two-digit rows of 1500). "r13" spends the same
+# rows on R13_WORD_ROWS first Sprache steps, half of them German spellings,
+# and R13_NUMBER_ROWS rows that copy a number of two digits at any step.
+# Live data changes only with an owner-approved PRACTICE_MIX; the data sha
+# records it.
+PRACTICE_MIX, PRACTICE_MIXES = "17.11", ("17.11", "r13")
+R13_WORD_ROWS, R13_NUMBER_ROWS = 600, 900  # together PRACTICE_CHAINS: the same planning share
+GERMAN_SPELLING = re.compile(r"(.)\1|sch|ch|ck|tz|ie|ei|au|eu|äu|[äöüß]")
+_ONSETS = ("b", "d", "f", "g", "h", "k", "l", "m", "n", "p", "r", "s", "t", "w", "z",
+           "sch", "st", "sp", "pf", "br", "tr", "gr", "kl", "fl", "dr", "kr", "schw", "zw")
+_NUCLEI = ("a", "e", "i", "o", "u", "ä", "ö", "ü", "ie", "ei", "au", "eu", "äu")
+_CODAS = ("n", "r", "s", "t", "l", "ch", "ck", "tz", "ss", "ß", "ff", "ll", "mm", "nn", "tt",
+          "ng", "nk", "rt", "cht")  # ß only here: never at a word's start
+
+
+def _german_word(rng):
+    count = rng.randint(1, 3)
+    word = "".join(rng.choice(_ONSETS) + rng.choice(_NUCLEI)
+                   + (rng.choice(_CODAS) if i == count - 1 or rng.random() < 0.3 else "")
+                   for i in range(count))
+    return word.capitalize() if rng.random() < 0.5 else word
+
+
+def _practice_word(rng):
+    """Half German spellings, half plain made-up words (as _made_up_word)."""
+    german = rng.random() < 0.5
+    while True:
+        word = _german_word(rng) if german else _made_up_word(rng)
+        if bool(GERMAN_SPELLING.search(word.lower())) == german:
+            return word
+
+
+@functools.lru_cache(maxsize=1)
+def _practice_r13():
+    from .modeldata import split_for
+
+    known, words = _known(), {word.casefold() for word in WORDS}
+    taken = {task.casefold() for _, task, _ in _chains()}  # never a curriculum or audit chain's
+
+    def drawn(kind, seed):
+        """(family, task, steps) of a new train chain on a new word, or None."""
+        family = f"plan-practice-r13-{kind}:{seed}"
+        word = _practice_word(random.Random(family))
+        if split_for(family) != "train" or word.casefold() in words:
+            return None
+        task, steps = chain(hashlib.sha256(family.encode()).hexdigest(), 2 + seed % 5, (word,))
+        return None if task.casefold() in taken else (family, task, steps)
+
+    result, seed = [], 0
+    while len(result) < R13_WORD_ROWS:
+        seed += 1
+        found = drawn("word", seed)
+        if found and found[2][0][0] == "Sprache":
+            family, task, steps = found
+            question, answer = planning_rows(task, steps)[0]
+            if fits(question, answer):
+                taken.add(task.casefold())
+                result.append((family, question, answer))
+    seed = 0
+    while len(result) < R13_WORD_ROWS + R13_NUMBER_ROWS:
+        seed += 1
+        if not (found := drawn("number", seed)):
+            continue
+        family, task, steps = found
+        usable = []
+        for index, (subject, question, _) in enumerate(steps):
+            # Up to the row every step is one the curriculum trains (a Sprache
+            # start asks about the new word): never a held-out question.
+            if not (index == 0 and subject == "Sprache") and f"[{subject}] {question}" not in known:
+                break
+            if any(len(run) >= 2 for run in re.findall(r"\d+", question)):
+                usable.append(index)
+        if usable:
+            pick = int(hashlib.sha256(f"plan-practice-r13-row:{family}".encode()).hexdigest()[:8], 16)
+            question, answer = planning_rows(task, steps)[usable[pick % len(usable)]]
+            if fits(question, answer):
+                taken.add(task.casefold())
+                result.append((family, question, answer))
+    return tuple(result)
+
+
+def _practice_rows(mix):
+    if mix == "17.11":
+        return _practice()
+    if mix == "r13":
+        return _practice_r13()
+    raise ValueError(f"Unknown practice mix {mix!r}")
+
+
 # Planning stages (owner, 18.11.2026): once the core solves every held-out
 # planning step and the sealed ones confirm it, harder chains follow; where
 # the sealed ones do not, new chains to practise on (see learningplan).
@@ -572,7 +672,7 @@ def _harder():
 
 
 @functools.lru_cache(maxsize=None)
-def _new_chains(generation, stage):
+def _new_chains(generation, stage, mix="17.11"):
     """About NEW_CHAINS fresh chains for a failed sealed check, of every
     length of the stage (from stage 1 also 7 and 8 steps). Each failure
     replaces the chains of the one before: new tasks, not ever more planning.
@@ -581,7 +681,7 @@ def _new_chains(generation, stage):
     from .modeldata import split_for
 
     taken = {task for _, task, _ in (*_chains(), *_harder())} | {
-        question.split(" | ")[0].removeprefix("Aufgabe: ") for _, question, _ in _practice()}
+        question.split(" | ")[0].removeprefix("Aufgabe: ") for _, question, _ in _practice_rows(mix)}
     lengths = range(2, 7 + 2 * min(stage, 1))
     made = chains(WORDS, per_length=NEW_CHAINS * 7 // (4 * len(lengths)), known=_known(),
                   lengths=lengths, family=f"plan-new:{stage}:{generation}")  # ~57 % land in train
@@ -655,3 +755,126 @@ def routing_audit():
         for row, question in _route_candidates(_all_questions())
         if _reserved(row["family"]) and split_for(row["family"]) == "validation"
     )
+
+
+# Expert practice (owner 23.11.2026, item 4): an expert rejected again and
+# again on the same data has memorized its train split (train NLL near 0,
+# recall complete), so more steps on it teach nothing new. Its escalated
+# rounds (learningplan.escalation) get new families of exactly the types its
+# kept model fails, train split only, in ranges past the curriculum's. One
+# generation per escalated round; each replaces the one before.
+EXPERT_PRACTICE = 400
+_LIST_SUM = {
+    "Mathematik": "Addiere die Zahlen in {}.",
+    "Programmierung": "Welchen Wert liefert Python sum({})?",
+    "Physik": "Addiere die signierten Wegabschnitte {} in Metern. Antworte nur mit der Zahl.",
+}
+
+
+def _normalized(question):
+    """modeldata.prepare's key for duplicate questions."""
+    return re.sub(r"\s+", " ", question.casefold()).strip()
+
+
+def _practice_item(subject, kind, seed, i):
+    """(question, answer, family) number i of a task type, the templates of
+    rows(); None: no generator for this (subject, kind)."""
+    def draw(name, low, high):
+        return low + _h(f"{seed}:{name}", i, high - low + 1)
+
+    if kind == "transfer-list-sum" and subject in _LIST_SUM:
+        values = [1 + v for v in _numbers(seed, i, draw("n", 3, 10), 99)]
+        return (_LIST_SUM[subject].format(json.dumps(values)), str(sum(values)),
+                "transfer-list-sum:" + json.dumps(values, separators=(",", ":")))
+    if kind == "mul":
+        a, b = draw("a", 100, 999), draw("b", 2, 9)
+        found = {
+            "Mathematik": ((f"Was ist {a}*{b}?", a * b), (f"Was ist {b}*{a}?", a * b),
+                           (f"Was ist {a} mal {b}?", a * b),
+                           (f"Rechne schrittweise: {a}*{b}", _steps(a, b)))[i % 4],
+            "Programmierung": (f"Was liefert Python {b} * {a}?", a * b),
+            "Physik": ((f"Leistung {a} W, Zeit {b} h. Energie?", f"{a * b} Wh."),
+                       (f"Ein Wagen fährt {b} m/s für {a} s. Weg?", f"{a * b} m."))[i % 2],
+        }.get(subject)
+        return found and (found[0], str(found[1]), product_family(a, b))
+    if kind == "addition":
+        a, b = draw("a", 41, 99), draw("b", 41, 99)
+        found = {
+            "Mathematik": (f"Was ist {a}+{b}?", a + b),
+            "Programmierung": (f"Wie lang sind zwei Listen mit {a} und {b} Elementen zusammen?", a + b),
+            "Physik": (f"Ein Weg ist {a} m lang, ein zweiter {b} m. Gesamtweg?", f"{a + b} m."),
+        }.get(subject)
+        return found and (found[0], str(found[1]), sum_family(a, b))
+    if (subject, kind) == ("Mathematik", "subtraction"):
+        a, b = sorted((draw("a", 41, 99), draw("b", 41, 99)), reverse=True)
+        return f"Was ist {a}-{b}?", str(a - b), f"subtraction:{a}:{b}"
+    if (subject, kind) == ("Mathematik", "linear"):
+        a, b = draw("a", 21, 60), draw("b", 0, 60)
+        return f"Löse x+{a}={a + b}.", f"x={b}", f"linear:{a}:{b}"
+    if (subject, kind) == ("Physik", "convert-min"):
+        k = draw("k", 100, 999)
+        return f"Wie viele Sekunden sind {k} Minuten?", f"{60 * k} s.", f"convert-min:{k}"
+    if (subject, kind) == ("Physik", "convert-km"):
+        k = draw("k", 100, 999)
+        return f"Wie viele Meter sind {k} km?", f"{1000 * k} m.", f"convert-km:{k}"
+    if (subject, kind) == ("Programmierung", "py-mod"):
+        a, b = draw("a", 540, 1999), draw("b", 2, 9)
+        return f"Was liefert Python {a} % {b}?", str(a % b), f"py-mod:{a}:{b}"
+    if (subject, kind) == ("Programmierung", "py-max"):
+        values = _numbers(seed, i, 3 + i % 3, 100)
+        return (f"Was liefert Python max({values})?", str(max(values)),
+                "py-max:" + json.dumps(values, separators=(",", ":")))
+    if (subject, kind) == ("Programmierung", "py-index"):
+        values, k = _numbers(seed, i, 4, 100), i % 4
+        return (f"Was liefert Python {values}[{k}]?", str(values[k]),
+                "py-index:" + json.dumps(values, separators=(",", ":")) + f":{k}")
+    return None
+
+
+def _practice_stream(subject, kind, seed):
+    """New instances of one task type. Nothing for a type without a
+    generator (Logik, Sprache, replication, constant-difference-test,
+    word-length): its escalated rounds only train longer."""
+    if (subject, kind) == ("Forschung", "sources"):
+        for origins in source_lists(seed, 20 * EXPERT_PRACTICE):
+            yield source_question(origins), str(len(set(origins))), "sources:" + origins
+        return
+    for i in itertools.count():
+        if (item := _practice_item(subject, kind, seed, i)) is None:
+            return
+        yield item
+
+
+def expert_practice(subject, types, generation, existing, context):
+    """Up to EXPERT_PRACTICE train rows per type of ``types`` whose family
+    and question are not among ``existing`` (the round's rows) and that fit
+    ``context``; deterministic per generation."""
+    from .modeldata import split_for
+
+    families = {row["family"] for row in existing}
+    questions = {_normalized(row["question"]) for row in existing}
+    result = []
+    for kind in types:
+        made = 0
+        seed = f"expert-practice:{subject}:{kind}:{generation}"
+        for question, answer, family in itertools.islice(
+                _practice_stream(subject, kind, seed), 20 * EXPERT_PRACTICE):
+            if made == EXPERT_PRACTICE:
+                break
+            question = f"[{subject}] {question}"
+            if (split_for(family) != "train" or family in families
+                    or _normalized(question) in questions
+                    or len((prompt(question, subject) + answer).encode()) + 1 > context):
+                continue
+            families.add(family)
+            questions.add(_normalized(question))
+            result.append({
+                "domain": subject,
+                "question": question,
+                "answer": answer,
+                "family": family,
+                "provenance": f"UGIN expert practice, generation {generation}, exakt berechnet",
+                "license": "UGIN project-owned synthetic curriculum",
+            })
+            made += 1
+    return result

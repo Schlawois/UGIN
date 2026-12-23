@@ -45,6 +45,11 @@ ROUND_STEPS, ROUND_BATCH, EVAL_EVERY, EVAL_LIMIT = 1500, {"cuda": 16, "cpu": 8},
 # Learning-rate pilots of the controlled mode: warmup 0 and enough updates
 # that the validation NLL gains differ by more than seed noise.
 PILOT_STEPS = 50
+# Owner 23.11.2026 (1): this pair; on an unchanged start the pilots run only
+# every PILOT_EVERY-th round, the rounds between reuse their choice.
+PILOT_RATES, PILOT_EVERY = (0.0001, 0.0003), 5
+PILOTS_RAN = ("controlled_validation", "owner_default_no_eligible_gain")
+PILOTS_SKIPPED = "pilots_skipped_unchanged_start"
 
 
 def procedure(plan, folder):
@@ -282,6 +287,66 @@ def previous_bundle(home, state, plan):
     if "history_rounds" in plan:
         return home / plan["start"]["bundle"] if plan.get("start") else None
     return home / "initial.npz" if plan.get("initialize_sha256") else None
+
+
+def start_sha256(state, plan):
+    """sha256 of previous_bundle without hashing it (every start is pinned:
+    a record's bundle_sha256, the plan's start, or initial.npz)."""
+    history = plan.get("history_rounds", 0)
+    for record in reversed(state["rounds"][history:]):
+        if record.get("accepted", True):
+            return record["bundle_sha256"]
+    if "history_rounds" in plan:
+        return plan["start"]["sha256"] if plan.get("start") else None
+    return plan.get("initialize_sha256")
+
+
+def round_inputs(home, record):
+    """(start, data) sha256 a recorded round trained from; (None, None) if unreadable."""
+    try:
+        t = read((home / record["bundle"]).parent.parent / "training" / "plan.json")
+        return t["initialize_sha256"], t["data_sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+
+
+def same_start(home, state, plan):
+    """(index, record) of the rounds that trained from the current start, newest
+    first. This is a contiguous tail: a start changes only through an accepted
+    round, upgrade, grow or follow_core (an expert's rejected rebuild round
+    trained from another start and ends it early)."""
+    start = start_sha256(state, plan)
+    for index in range(len(state["rounds"]) - 1, plan.get("history_rounds", 0) - 1, -1):
+        record = state["rounds"][index]
+        if start is None or round_inputs(home, record)[0] != start:
+            return
+        yield index, record
+
+
+def pilot_rates(home, record):
+    """The learning rates a recorded round's pilots compared; None if unreadable."""
+    try:
+        folder = (home / record["bundle"]).parent.parent
+        return tuple(read(folder / "strategies" / "plan.json")["rates"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def pilot_reuse(home, state, plan):
+    """{"lr", "round"} of the newest pilot run on the current start if fewer than
+    PILOT_EVERY-1 rounds skipped theirs since; None = pilots run."""
+    skipped = 0
+    for index, record in same_start(home, state, plan):
+        sel = record.get("strategy_selection")
+        if sel in PILOTS_RAN:
+            # Only a choice between the owner's pair of 23.11.2026 is reused.
+            due = (skipped >= PILOT_EVERY - 1 or record["lr"] not in PILOT_RATES
+                   or pilot_rates(home, record) != PILOT_RATES)
+            return None if due else {"lr": record["lr"], "round": index}
+        if sel != PILOTS_SKIPPED:
+            return None  # adaptive or other selections: pilots run
+        skipped += 1
+    return None
 
 
 def extend(home, rounds):
@@ -570,17 +635,22 @@ AUDIT_PER_SUBJECT = 16
 
 def _in_use(home, state, plan):
     """(index of the live round or None, live bundle, the bundle it started
-    from): the next round continues the live one, a takeover needs both."""
+    from): the next round continues the live one, a takeover needs both. An
+    expert's rebuild started from its start.npz or fresh weights (None)."""
     live = previous_bundle(home, state, plan)
     index = next(
         (i for i in reversed(range(len(state["rounds"])))
          if home / state["rounds"][i]["bundle"] == live),
         None,
     )
-    before = (
-        None if index is None
-        else previous_bundle(home, state | {"rounds": state["rounds"][:index]}, plan)
-    )
+    ladder = {} if index is None else state["rounds"][index].get("escalation") or {}
+    if "start" in ladder:
+        before = live.parent.parent / "start.npz" if ladder["start"] else None
+    else:
+        before = (
+            None if index is None
+            else previous_bundle(home, state | {"rounds": state["rounds"][:index]}, plan)
+        )
     return index, live, before
 
 
@@ -593,6 +663,9 @@ def _candidate(home):
     kept = sorted(live.parent.parent.rglob("*.pt")) if index is not None else []
     if len(kept) != 1 or digest(kept[0]) != state["rounds"][index]["candidate_sha256"]:
         return None
+    pinned = (state["rounds"][index].get("escalation") or {}).get("start")
+    if pinned and not (before.is_file() and digest(before) == pinned):
+        return None  # without its true initializer the registry would refuse the lineage
     return kept[0], live, live.parent.parent / "data.sqlite", before
 
 
@@ -1019,12 +1092,45 @@ def prepare_round(home, state, plan):
     folder.mkdir()
     rows, knowledge, approvals = round_data(home, state, plan, folder)
     data = folder / "data.sqlite"
+    base_sha = digest(data)
+    try:
+        ladder = escalation(home, state, plan, base_sha)
+    except Exception as exc:  # the ladder never stops learning: an ordinary round
+        ladder = None
+        _log(f"escalation ignored: {type(exc).__name__}: {str(exc)[:200]}")
+    if ladder:
+        source = folder / "source.jsonl"
+        base_text = source.read_text()
+        try:
+            ladder = escalate(home, plan, folder, rows, ladder)
+        except Exception as exc:  # the ladder never stops learning: an ordinary round
+            ladder = None
+            _log(f"escalation failed: {type(exc).__name__}: {str(exc)[:200]}")
+            (folder / "start.npz").unlink(missing_ok=True)
+            if not data.is_file() or digest(data) != base_sha:
+                from .modeldata import prepare
+
+                source.write_text(base_text)
+                data.unlink(missing_ok=True)
+                prepare(source, data, read(home / "config.json")["context"])
     rate = choose_rate(state["rounds"])
-    previous_report = (
-        read(home / state["rounds"][-1]["report"]) if state["rounds"] else None
-    )
-    focus, focus_reason = choose_focus(home, state, previous_report, rows)
+    previous = state["rounds"][-1] if state["rounds"] else None
+    previous_report = read(home / previous["report"]) if previous else None
+    kept = previous is not None and not previous.get("accepted", True)
+    if kept:  # owner 23.11.2026 (5): the kept model's shortfalls, as observe_topics/expert_subject
+        previous_report = {**previous_report, "strata": previous_report.get("baseline_strata"),
+                           "candidate": previous_report["baseline"]}
+    try:
+        unresponsive = unresponsive_domains(home, state, plan)
+    except Exception as exc:  # decision 14 hooks never stop learning
+        unresponsive = frozenset()
+        _log(f"focus history ignored: {type(exc).__name__}: {str(exc)[:200]}")
+    focus, focus_reason = choose_focus(home, state, previous_report, rows, unresponsive)
+    if kept:
+        focus_reason += " (behaltenes Modell; die letzte Runde wurde abgelehnt)"
     initializer = previous_bundle(home, state, plan)
+    if ladder and "start" in ladder:
+        initializer = folder / "start.npz" if ladder["start"] else None
     if plan.get("strategy_mode") != "controlled":
         init_training(
             folder / "training",
@@ -1033,7 +1139,7 @@ def prepare_round(home, state, plan):
             initializer=initializer,
             lr=rate,
             focus_domain=focus,
-            **round_training(plan, folder),
+            **round_training(dict(plan, steps=ladder["steps"]) if ladder else plan, folder),
         )
     write(
         folder / "round.json",
@@ -1046,6 +1152,7 @@ def prepare_round(home, state, plan):
             "research_approvals": approvals,
             "knowledge": knowledge,
             "review_limit": review_limit(rows),
+            **({"base_data_sha256": base_sha, "escalation": ladder} if ladder else {}),
         },
     )
     return folder
@@ -1110,6 +1217,137 @@ REVIEW_LIMIT, REVIEW_PER_DOMAIN = 48, 16
 # them and of the domain's taught facts (recall) exact; then the sealed split.
 GATE_DOMAINS = ("Mathematik", "Physik", "Programmierung", "Sprache", "Logik", "Forschung")
 GATE_MIN_EXAMPLES = 8
+# Owner 23.11.2026 (8): while the newest EXPLORE_INVALID_STREAK explorations
+# produced no valid research proposal, a rejected round explores only every
+# EXPLORE_EVERY-th round as a probe. Homes with workflows or a research
+# reference read the exploration output and keep it every round.
+EXPLORE_INVALID_STREAK, EXPLORE_EVERY = 3, 10
+
+
+def exploration_due(home, state, plan, accepted):
+    if accepted or plan.get("workflow_sha256") or plan.get("research_reference_sha256"):
+        return True
+    explored = [r for r in state["rounds"] if r.get("exploration_report")]
+    if len(explored) < EXPLORE_INVALID_STREAK or any(
+            read(home / r["exploration_report"])["research_generation"]["status"]
+            != "invalid_generation" for r in explored[-EXPLORE_INVALID_STREAK:]):
+        return True
+    since = next(n for n, r in enumerate(reversed(state["rounds"])) if r.get("exploration_report"))
+    return since >= EXPLORE_EVERY - 1
+
+
+# Owner 23.11.2026 (4, changed): an expert is never paused. After
+# ESCALATE_AFTER rejected rounds on the same data its rounds climb a ladder:
+# practice rows of the types its kept model fails plus more steps (1), the
+# same from the core's live model (2), from fresh weights (3), then 1 again.
+# An ordinary round after three such rejections was accepted in 2 of 30 cases.
+ESCALATE_AFTER = 3
+STAGE_STEPS = (1, 2, 2, 3)  # step multiplier per stage
+STAGE_NAMES = ("", "härter", "neu aus dem Kern", "neu von Grund auf")
+WEAK_SHARE = 0.8  # review_gate's threshold
+
+
+def _base_data(home, record):
+    """data.sqlite digest of a recorded round before any practice rows."""
+    try:
+        meta = read((home / record["bundle"]).parent.parent / "round.json")
+    except (OSError, ValueError, KeyError):
+        return None
+    return meta.get("base_data_sha256", meta.get("data_sha256"))
+
+
+def escalation(home, state, plan, base_sha):
+    """The ladder step of the next expert round, None for an ordinary one.
+    Derived from the history alone: the newest rejected rounds of the plan
+    window on the same base data (all from the current kept model; adopting
+    a newer core resets the window). Legacy rounds count as stage 0."""
+    if not plan.get("subject"):
+        return None
+    run = []  # newest first
+    for record in reversed(state["rounds"][plan.get("history_rounds", 0):]):
+        if record.get("accepted", True) or _base_data(home, record) != base_sha:
+            break
+        run.append(record)
+    stage = count = 0
+    for record in reversed(run):
+        found = (record.get("escalation") or {}).get("stage", 0)
+        stage, count = found, (count + 1 if found == stage else 1)
+    if count >= ESCALATE_AFTER:
+        stage = stage % (len(STAGE_STEPS) - 1) + 1
+    if not stage:
+        return None
+    report = read(home / run[0]["report"])
+    types = report.get("baseline_strata", {}).get("validation", {}).get("types", {})
+
+    def share(kind):
+        return types[kind]["exact"] / types[kind]["examples"]
+
+    missed = [k for k, v in types.items()
+              if v.get("reachable") and v.get("examples") and v["exact"] < v["examples"]]
+    weak = [k for k in missed if share(k) < WEAK_SHARE] or missed
+    return {"stage": stage, "rejected": len(run),
+            "generation": 1 + sum(1 for r in state["rounds"]
+                                  if (r.get("escalation") or {}).get("stage")),
+            "types": sorted(weak, key=lambda k: (share(k), k)),
+            "steps": plan["steps"] * STAGE_STEPS[stage]}
+
+
+def _core_live(home):
+    """The live model of the core an expert home belongs to, None without one."""
+    core = home.parent.parent
+    if home.parent.name != "experts" or not (core / "plan.sha256").is_file():
+        return None
+    return previous_bundle(core, read(core / "state.json"), plan_at(core))
+
+
+def escalate(home, plan, folder, rows, ladder):
+    """Adds the practice rows of the ladder step to the round's data, copies
+    the start of a rebuild (rounds/<id>/start.npz, pinned by its digest;
+    None: fresh weights) and writes the reason."""
+    from .modeldata import family_type, prepare
+    from .studydata import expert_practice
+
+    context = read(home / "config.json")["context"]
+    source, data = folder / "source.jsonl", folder / "data.sqlite"
+    try:
+        extra = expert_practice(plan["subject"], ladder["types"], ladder["generation"], rows, context)
+    except Exception as exc:  # practice never stops learning
+        extra = []
+        _log(f"expert practice ignored: {type(exc).__name__}: {str(exc)[:200]}")
+    if extra:
+        base_text = source.read_text()
+        source.write_text(base_text + "".join(
+            json.dumps(row, ensure_ascii=False) + "\n" for row in extra))
+        data.unlink()
+        try:
+            prepare(source, data, context)
+        except ValueError as exc:
+            _log(f"expert practice rejected, round without it: {str(exc)[:200]}")
+            source.write_text(base_text)
+            data.unlink(missing_ok=True)
+            prepare(source, data, context)
+            extra = []
+    ladder["practice_rows"] = len(extra)
+    if ladder["stage"] >= 2:
+        core = None
+        if ladder["stage"] == 2:
+            try:
+                core = _core_live(home)
+            except Exception as exc:  # then from fresh weights
+                _log(f"core model not readable: {type(exc).__name__}: {str(exc)[:200]}")
+        if core:
+            shutil.copyfile(core, folder / "start.npz")
+        ladder["start"] = digest(folder / "start.npz") if core else None
+    covered = {family_type(row["family"]) for row in extra}
+    practice = (f"{len(extra)} Übungsaufgaben zu {', '.join(k for k in ladder['types'] if k in covered)}"
+                if extra else "ohne Übungsaufgaben")
+    ladder["reason"] = (
+        f"{ladder['rejected']} abgelehnte Runden mit gleichen Daten und gleichem Modell: "
+        f"{STAGE_NAMES[ladder['stage']]} ({ladder['steps']} Schritte, {practice}"
+        + ("; kein Kernmodell, frische Gewichte" if ladder["stage"] == 2 and not ladder["start"]
+           else "") + ")")
+    _log(f"expert {plan['subject']}: {ladder['reason']}")
+    return ladder
 
 
 def _log(message):
@@ -1169,14 +1407,35 @@ def verified_facts():
         facts.close()
 
 
-def choose_focus(home, state, previous_report, rows):
+# Owner 23.11.2026 (5b): a domain whose own review items did not grow in its
+# last FOCUS_TRIES focus rounds on the current start yields the focus.
+FOCUS_TRIES = 3
+
+
+def own_gain(report, domain):
+    c, b = (review_gate(report, [domain], 0, 0.0, side)["domains"][domain]
+            for side in ("candidate", "baseline"))
+    return c["reachable_exact"] + c["recall_exact"] - b["reachable_exact"] - b["recall_exact"]
+
+
+def unresponsive_domains(home, state, plan):
+    """An accepted round changes the start, so the exclusions reset with it."""
+    tries = {}
+    for _, record in same_start(home, state, plan):
+        d = record.get("focus_domain")
+        if d and len(tries.setdefault(d, [])) < FOCUS_TRIES:
+            tries[d].append(own_gain(read(home / record["report"]), d))
+    return frozenset(d for d, g in tries.items() if len(g) == FOCUS_TRIES and max(g) <= 0)
+
+
+def choose_focus(home, state, previous_report, rows, unresponsive=frozenset()):
     """topics.next_focus; the max-NLL pick stays the fallback. Always a domain with train rows."""
     from . import topics
     from .modeldata import split_for
 
     train = {r["domain"] for r in rows if split_for(r["family"]) == "train"}
     try:
-        return topics.next_focus(home, state, previous_report, train)
+        return topics.next_focus(home, state, previous_report, train, unresponsive=unresponsive)
     except Exception as exc:
         _log(f"topics.json ignored: {type(exc).__name__}: {str(exc)[:200]}")
     domains = (previous_report or {}).get("candidate", {}).get("domains", {})
@@ -1203,6 +1462,20 @@ def train_evaluation(folder):
 # it clearly grows: at least SKILL_SHARE more of every held-out planning
 # step solved (reports from before: SKILL_GAIN more of the review's items).
 SKILL_SLACK, SKILL_GAIN, SKILL_SHARE = 5, 2, 0.02
+# Owner 23.11.2026 (6): after this many rejected core rounds on identical
+# start and data, the next round gets new planning practice chains; 0 = off.
+PRACTICE_AFTER_REJECTIONS = 4
+
+
+def practice_due(home, rounds, plan):
+    recent = rounds[plan.get("history_rounds", 0):]
+    if (plan.get("subject") or not PRACTICE_AFTER_REJECTIONS
+            or len(recent) < PRACTICE_AFTER_REJECTIONS):
+        return False
+    recent = recent[-PRACTICE_AFTER_REJECTIONS:]
+    inputs = {round_inputs(home, r) for r in recent}
+    return (not any(r.get("accepted", True) for r in recent)
+            and len(inputs) == 1 and None not in next(iter(inputs)))
 
 
 def acceptance_of(report):
@@ -1280,12 +1553,14 @@ def prune(folder, keep=None):
     """A recorded round keeps its bundle, reports and logs. Its checkpoints
     and start copies go (hundreds of MB each once the model has grown),
     except ``keep``: the checkpoint of the newest accepted round, which the
-    owner's takeover check (modeldeploy assess) needs as its candidate."""
+    owner's takeover check (modeldeploy assess) needs as its candidate, and
+    with it a rebuild's start.npz, the initializer that check trusts."""
     for base, _, names in os.walk(folder):  # never follows links
         for name in names:
             path = os.path.join(base, name)
             if path != str(keep) and (
                 name.endswith(".pt") or name in ("initialize.npz", "initial.npz")
+                or (name == "start.npz" and keep is None)
             ):
                 os.unlink(path)
 
@@ -1555,8 +1830,10 @@ def _run_locked(home, max_seconds):
         from .modelconfig import configuration
 
         # A round's checkpoints (12 bytes per parameter each, gone once it is
-        # recorded) must never fill the disk.
-        reserve = 2 * 1024**3 + 40 * 12 * configuration(read(home / "config.json")).parameters()
+        # recorded) must never fill the disk; an expert's ladder trains longer.
+        checkpoints = max(40, plan["steps"] * (max(STAGE_STEPS) if plan.get("subject") else 1)
+                          // EVAL_EVERY + 10)
+        reserve = 2 * 1024**3 + checkpoints * 12 * configuration(read(home / "config.json")).parameters()
         try:
             while len(state["rounds"]) < plan["rounds"]:
                 desired = read(home / "request.json")["desired"]
@@ -1616,64 +1893,91 @@ def _run_locked(home, max_seconds):
                 if digest(folder / "data.sqlite") != metadata["data_sha256"]:
                     raise ValueError("Curriculum data changed")
                 baseline = previous_bundle(home, state, plan)
+                # An expert's rebuild (item 4) trains from its pinned start or
+                # fresh weights (None); its review still compares with baseline.
+                ladder = metadata.get("escalation") or {}
+                start = baseline
+                if "start" in ladder:
+                    start = folder / "start.npz" if ladder["start"] else None
+                    if start and digest(start) != ladder["start"]:
+                        raise ValueError("Rebuild start changed")
+                trained = dict(plan, steps=ladder.get("steps", plan["steps"]))
                 if plan.get("strategy_mode") == "controlled":
                     from . import metastudy
 
                     experiment = folder / "strategies"
-                    if not (experiment / "plan.sha256").is_file():
-                        initialize_directory(
-                            metastudy.initialize,
+                    # round.json keeps the decision and begun pilots continue:
+                    # a resumed round never flips. A rebuild is a new start:
+                    # its pilots always run.
+                    if (metadata.get("strategy_selection") != PILOTS_SKIPPED
+                            and "start" not in ladder
+                            and not (experiment / "plan.sha256").is_file()):
+                        try:
+                            reuse = pilot_reuse(home, state, plan)
+                        except Exception as exc:  # never stops learning: pilots run
+                            reuse = None
+                            _log(f"pilot history ignored: {type(exc).__name__}: {str(exc)[:200]}")
+                        if reuse:
+                            metadata.update(lr=reuse["lr"], strategy_selection=PILOTS_SKIPPED,
+                                            pilot_round=reuse["round"])
+                            write(folder / "round.json", metadata)
+                    if metadata.get("strategy_selection") != PILOTS_SKIPPED:
+                        if not (experiment / "plan.sha256").is_file():
+                            initialize_directory(
+                                metastudy.initialize,
+                                experiment,
+                                home / "config.json",
+                                folder / "data.sqlite",
+                                initializer=start,
+                                rates=PILOT_RATES,
+                                steps=plan["meta_steps"],
+                                device=plan["device"],
+                                focus_domain=metadata.get("focus_domain"),
+                                **(
+                                    {"warmup": 0, "seed": procedure(plan, folder)["seed"]}
+                                    if plan.get("schema", 1) >= 2
+                                    else {}
+                                ),
+                            )
+
+                        def notify(active):
+                            state.update(
+                                phase="strategy_comparison",
+                                active_training=str(active.relative_to(home)),
+                            )
+                            write(home / "state.json", state)
+
+                        comparison = metastudy.run(
                             experiment,
-                            home / "config.json",
-                            folder / "data.sqlite",
-                            initializer=baseline,
-                            steps=plan["meta_steps"],
-                            device=plan["device"],
-                            focus_domain=metadata.get("focus_domain"),
-                            **(
-                                {"warmup": 0, "seed": procedure(plan, folder)["seed"]}
-                                if plan.get("schema", 1) >= 2
-                                else {}
-                            ),
+                            max_seconds=max(1, int(deadline - time.monotonic())),
+                            control_home=home,
+                            notify=notify,
                         )
-
-                    def notify(active):
-                        state.update(
-                            phase="strategy_comparison",
-                            active_training=str(active.relative_to(home)),
+                        if comparison["phase"] != "completed":
+                            state["phase"] = comparison["phase"]
+                            write(home / "state.json", state)
+                            return state
+                        metadata["lr"] = comparison["selected_lr"] or 0.0003
+                        metadata["strategy_report_sha256"] = digest(
+                            experiment / "state.json"
                         )
-                        write(home / "state.json", state)
-
-                    comparison = metastudy.run(
-                        experiment,
-                        max_seconds=max(1, int(deadline - time.monotonic())),
-                        control_home=home,
-                        notify=notify,
-                    )
-                    if comparison["phase"] != "completed":
-                        state["phase"] = comparison["phase"]
-                        write(home / "state.json", state)
-                        return state
-                    metadata["lr"] = comparison["selected_lr"] or 0.0003
-                    metadata["strategy_report_sha256"] = digest(
-                        experiment / "state.json"
-                    )
-                    metadata["strategy_selection"] = (
-                        "controlled_validation"
-                        if comparison["selected_lr"]
-                        else "owner_default_no_eligible_gain"
-                    )
-                    write(folder / "round.json", metadata)
+                        metadata["strategy_selection"] = (
+                            "controlled_validation"
+                            if comparison["selected_lr"]
+                            else "owner_default_no_eligible_gain"
+                        )
+                        write(folder / "round.json", metadata)
+                        start = experiment / "initial.npz"
                     if not (folder / "training/plan.sha256").is_file():
                         initialize_directory(
                             init_training,
                             folder / "training",
                             home / "config.json",
                             folder / "data.sqlite",
-                            initializer=experiment / "initial.npz",
+                            initializer=start,
                             lr=metadata["lr"],
                             focus_domain=metadata.get("focus_domain"),
-                            **round_training(plan, folder),
+                            **round_training(trained, folder),
                         )
                 desired = read(home / "request.json")["desired"]
                 if time.monotonic() >= deadline:
@@ -1763,8 +2067,17 @@ def _run_locked(home, max_seconds):
                     seconds=max(1, int(deadline - time.monotonic())),
                 )
                 report = read(report_path)
-                exploration_path = None
+                accepted, acceptance = acceptance_of(report)
+                exploration_path = exploration_skipped = None
                 if plan.get("explore"):
+                    try:
+                        due = exploration_due(home, state, plan, accepted)
+                    except Exception as exc:  # never stops learning: the round explores
+                        due = True
+                        _log(f"exploration history ignored: {type(exc).__name__}: {str(exc)[:200]}")
+                    if not due:
+                        exploration_skipped = "research_generation_invalid"
+                if plan.get("explore") and not exploration_skipped:
                     if time.monotonic() >= deadline:
                         raise InterruptedError(
                             "Learning time budget exhausted before exploration"
@@ -1791,13 +2104,10 @@ def _run_locked(home, max_seconds):
                     ]
                     if plan.get("research_reference_sha256"):
                         args += ["--reference", home / "research-reference.json"]
-                    if state["rounds"] and state["rounds"][-1].get(
-                        "exploration_report"
-                    ):
-                        args += [
-                            "--prior",
-                            home / state["rounds"][-1]["exploration_report"],
-                        ]
+                    prior = next((r["exploration_report"] for r in reversed(state["rounds"])
+                                  if r.get("exploration_report")), None)
+                    if prior:  # gated rounds between have none
+                        args += ["--prior", home / prior]
                     state["phase"] = "exploring"
                     write(home / "state.json", state)
                     bounded_task(
@@ -1808,7 +2118,6 @@ def _run_locked(home, max_seconds):
                         control_home=home,
                     )
                     exploration_path = exploration / "report.json"
-                accepted, acceptance = acceptance_of(report)
                 record = {
                     "level": metadata["level"],
                     "lr": metadata["lr"],
@@ -1845,6 +2154,10 @@ def _run_locked(home, max_seconds):
                     if worker_review
                     else None,
                 }
+                if exploration_skipped:
+                    record["exploration_skipped"] = exploration_skipped
+                if ladder:
+                    record["escalation"] = ladder
                 gate = review_gate(report, GATE_DOMAINS, GATE_MIN_EXAMPLES)
                 record["gate"] = gate["passed"]
                 if gate["passed"] and accepted:
@@ -1896,6 +2209,12 @@ def _run_locked(home, max_seconds):
                     except Exception as exc:  # the check never costs the accepted round
                         record["planning_mastery"] = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
                         _log("planning check failed: " + record["planning_mastery"]["error"])
+                if not accepted and report.get("planning"):
+                    try:
+                        if practice_due(home, state["rounds"] + [record], plan):
+                            record["planning_practice_reroll"] = state.get("planning_practice", 0) + 1
+                    except Exception as exc:  # the check never costs the round
+                        _log(f"planning practice check failed: {type(exc).__name__}: {str(exc)[:200]}")
                 remember(home, record, report)
                 state["rounds"].append(record)
                 if record.get("sealed_gate"):
@@ -1906,6 +2225,8 @@ def _run_locked(home, max_seconds):
                                  planning_practice=0)
                 elif outcome == "practice":
                     state["planning_practice"] = state.get("planning_practice", 0) + 1
+                if record.get("planning_practice_reroll"):
+                    state["planning_practice"] = record["planning_practice_reroll"]
                 state.update(current=None, phase="ready")
                 state.pop("active_training", None)
                 if plan.get("experts"):

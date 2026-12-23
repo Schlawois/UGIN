@@ -12,9 +12,11 @@ Planning only routes and copies (the previous result, numbers and words
 of the task); every computation is the experts'.
 """
 
+import functools
 import hashlib
 import random
 
+from .modelconfig import BOS, EOS, PAD
 from .modeldata import prompt
 
 PLANNING = "Planung"
@@ -28,6 +30,15 @@ MAX_STEPS = 9
 
 def planner_question(task, step, last):
     return f"Aufgabe: {task} | Schritt {step}, zuletzt: {last}"
+
+
+def parse_planner_question(question):
+    """(task, step, last) of a planner_question."""
+    head, found, rest = question.partition(" | Schritt ")
+    step, comma, last = rest.partition(", zuletzt: ")
+    if not (head.startswith("Aufgabe: ") and found and comma and step.isdigit()):
+        raise ValueError("Not a planner question")
+    return head[len("Aufgabe: "):], int(step), last
 
 
 def _number(answer):
@@ -176,21 +187,220 @@ def failed_at(done, result, steps):
     return None if len(done) == len(steps) and result == steps[-1][2] else PLANNING
 
 
-def check(home, count=10, device="cpu"):
-    """How many held-out chains (validation split, never trained) per length
-    come out right: once with the core answering every step, once with each
-    subject's expert; and where the others went wrong first. The owner's
-    goal: at least 3 of the six-subject chains right."""
-    from collections import Counter
-    from pathlib import Path
+def first_failure(task, steps, ask):
+    """failed_at(*run(task, ask), steps) for a chain shorter than MAX_STEPS,
+    without the turns after its first deviation: they cannot change it."""
+    if len(steps) >= MAX_STEPS:  # run() stops at MAX_STEPS turns: keep its exact verdict
+        return failed_at(*run(task, ask), steps)
+    last = "-"
+    for index, (subject, question, expected) in enumerate(steps, 1):
+        if ask(PLANNING, planner_question(task, index, last)).strip() != f"{subject}: {question}":
+            return PLANNING
+        last = ask(subject, question).strip() or "-"
+        if last != expected:
+            return subject
+    plan = ask(PLANNING, planner_question(task, len(steps) + 1, last)).strip()
+    return None if plan == RESULT + steps[-1][2] else PLANNING
 
+
+# R12, owner decision 9 (23.11.2026): measurement of chains only; chat never
+# comes here (its answers are never restricted, Chat.verbund keeps the raw
+# plan). Planning only copies, so a plan may only copy: a subject's head or
+# the result's, numbers and words of the task and the last answer, and the
+# words of the step questions' fixed text.
+
+
+def _digit(byte):
+    return 48 <= byte <= 57
+
+
+def _letter(byte):
+    return 65 <= byte <= 90 or 97 <= byte <= 122 or byte >= 128  # with the bytes of ä, ö, ü, ß
+
+
+def _runs(data, test):
+    """The maximal runs of bytes that pass ``test``."""
+    found, current = set(), bytearray()
+    for byte in data:
+        if test(byte):
+            current.append(byte)
+        elif current:
+            found.add(bytes(current))
+            current.clear()
+    if current:
+        found.add(bytes(current))
+    return found
+
+
+def _trailing(data, test):
+    """The run of bytes that pass ``test`` at the end of ``data``."""
+    start = len(data)
+    while start and test(data[start - 1]):
+        start -= 1
+    return data[start:]
+
+
+@functools.lru_cache(maxsize=1)
+def template_words():
+    """The words of the step questions' own text (_step), whatever the value."""
+    rng, found = random.Random(0), set()
+    for subject in ORDER:
+        values = ((None,) if subject == "Sprache" else (None, "ja", "nein") if subject == "Logik"
+                  else (None, "7", "42"))
+        for value in values:
+            for _ in range(64):
+                found |= _runs(_step(subject, value, rng, ("",))[1].encode(), _letter)
+    return frozenset(found)
+
+
+class PlanConstraint:
+    """Which next token a plan for ``task`` after ``last`` may take."""
+
+    HEADS = (*(subject.encode() + b": " for subject in ORDER), RESULT.encode())
+
+    def __init__(self, task, last):
+        task, last = task.encode(), last.encode()
+        self.result = RESULT.encode() + last
+        self.numbers = _runs(task, _digit) | _runs(last, _digit)
+        self.words = _runs(task, _letter) | _runs(last, _letter) | template_words()
+        self._started = {run[:end] for run in self.numbers | self.words for end in range(1, len(run) + 1)}
+
+    def allows(self, out, token):
+        """``out``: the plan's bytes so far."""
+        if token in (BOS, PAD):
+            return False
+        head = next((head for head in self.HEADS if out.startswith(head)), None)
+        if head is None:
+            return token != EOS and any(head.startswith(out + bytes([token])) for head in self.HEADS)
+        if head == self.HEADS[-1]:  # the result copies the last answer exactly
+            return out == self.result if token == EOS else self.result.startswith(out + bytes([token]))
+        body = out[len(head):]
+        number, word = _trailing(body, _digit), _trailing(body, _letter)
+        # EOS first: 257 would count as a letter byte.
+        if token != EOS and _digit(token):
+            return (not word or word in self.words) and number + bytes([token]) in self._started
+        if token != EOS and _letter(token):
+            return (not number or number in self.numbers) and word + bytes([token]) in self._started
+        complete = number in self.numbers if number else word in self.words if word else True
+        return complete and (token != EOS or bool(body))
+
+    def valid(self, plan):
+        data = plan.encode()
+        return all(self.allows(data[:i], data[i]) for i in range(len(data))) and self.allows(data, EOS)
+
+
+def constrained_generate(net, tokens, max_new, constraint, raw=None):
+    """Greedy decoding that takes only tokens ``constraint`` allows: the
+    unconstrained output (``raw``) up to its first forbidden token, there the
+    best allowed one and greedy again from it, until nothing is forbidden. An
+    allowed output comes back unchanged without another forward pass. A repair
+    loop, so generate itself, which chat uses, stays as it is."""
     import torch
+
+    out, start = list(net.generate(tokens, max_new) if raw is None else raw), 0
+    while True:
+        wrong = next((i for i in range(start, len(out))
+                      if not constraint.allows(bytes(out[:i]), out[i])), None)
+        if wrong is None:
+            return out
+        prefix, text = [*tokens, *out[:wrong]], bytes(out[:wrong])
+        with torch.no_grad():
+            logits = net(torch.tensor([prefix], device=next(net.parameters()).device))[0, -1].float()
+        logits[BOS], logits[PAD] = -torch.inf, -torch.inf
+        choice = next((t for t in logits.argsort(descending=True).tolist() if constraint.allows(text, t)),
+                      None)
+        if choice is None:  # only at the end of the context: the plan ends here
+            return out[:wrong]
+        left = max_new - wrong - 1
+        rest = (net.generate([*prefix, choice], left)
+                if choice != EOS and left > 0 and len(prefix) + 1 <= net.config.context else [])
+        out, start = [*out[:wrong], choice, *rest], wrong + 1
+
+
+def _answer(net, domain, question, memo, constrained=False, stats=None):
+    """``net``'s answer, generated once per check: greedy decoding gives one
+    model the same answer to the same question within a process, and "Kern +
+    Experten" repeats the planner turns of "Kern allein"."""
+    tokens = [BOS, *prompt(f"[{domain}] {question}", domain).encode()]
+    if len(tokens) >= net.config.context:
+        return ""
+    limit = min(96, net.config.context - len(tokens))
+    key = id(net), domain, question
+    if key not in memo:
+        memo[key] = net.generate(tokens, limit)
+    out = memo[key]
+    if constrained and domain == PLANNING:
+        if (*key, "R12") not in memo:
+            task, _, last = parse_planner_question(question)
+            memo[(*key, "R12")] = constrained_generate(
+                net, tokens, limit, PlanConstraint(task, last), raw=out)
+        stats["repaired_turns"] += memo[(*key, "R12")] != out
+        out = memo[(*key, "R12")]
+    return bytes(t for t in out if t < 256).decode("utf-8", errors="replace")
+
+
+def chain_outcomes(held, core, experts, count=10, constrained=False, memo=None):
+    """check's measurement on loaded models: per length and setup how many of
+    the first ``count`` chains of ``held`` (None: all) come out right, where
+    the others went wrong first, and each chain's (family, setup, where)."""
+    from collections import Counter
+
+    memo = {} if memo is None else memo
+    stats = {"repaired_turns": 0}
+    report: dict = {}
+    failures: dict = {}
+    outcomes = []
+    for length in range(2, len(ORDER) + 1):
+        picked = [c for c in held if len(c[2]) == length][:count]
+        for setup, experts_used in (("Kern allein", {}), ("Kern + Experten", experts)):
+            right = 0
+            for family, task, steps in picked:
+                def ask(domain, question):
+                    return _answer(experts_used.get(domain, core), domain, question, memo,
+                                   constrained, stats)
+
+                where = first_failure(task, steps, ask)
+                right += where is None
+                failures.setdefault(setup, Counter())[where or "richtig"] += 1
+                outcomes.append((family, setup, where))
+            report.setdefault(length, {})[setup] = [right, len(picked)]
+    return {"per_length": report,
+            "first_failure": {setup: dict(found.most_common()) for setup, found in failures.items()},
+            "chains": outcomes, "repaired_turns": stats["repaired_turns"]}
+
+
+def _chain_report(held, core, experts, count=10, constrained=False):
+    memo: dict = {}
+    raw = chain_outcomes(held, core, experts, count, memo=memo)
+    report = {"experts": sorted(experts), "per_length": raw["per_length"],
+              "first_failure": raw["first_failure"],
+              "goal_three_six_subject_chains": raw["per_length"][len(ORDER)]["Kern + Experten"][0] >= 3}
+    if constrained:
+        fixed = chain_outcomes(held, core, experts, count, constrained=True, memo=memo)
+        report["constrained"] = {
+            "per_length": fixed["per_length"], "first_failure": fixed["first_failure"],
+            "repaired_turns": fixed["repaired_turns"],
+            "hinweis": "Abschreibregel beim Planen (R12): nur diese Messung, nie im Chat; "
+                       "das Ziel zählt die Rohwerte."}
+    return report
+
+
+def check(home, count=10, device="cpu", constrained=True, split="validation"):
+    """How many held-out chains (validation split, never trained; or the
+    sealed one) per length come out right: once with the core answering
+    every step, once with each subject's expert; and where the others went
+    wrong first. The owner's goal: at least 3 of the six-subject chains
+    right. ``constrained`` (on since the R12 gate of 24.11.2026) adds the
+    numbers under R12's copy rule; the goal counts the raw ones."""
+    from pathlib import Path
 
     from . import learningplan
     from .modelbundle import load_bundle
     from .modeldata import split_for
     from .studydata import curriculum_chains
 
+    if split not in ("validation", "sealed"):
+        raise ValueError("Chains are checked on the validation or the sealed split")
     home = Path(home).resolve()
 
     def live(folder):
@@ -208,29 +418,8 @@ def check(home, count=10, device="cpu"):
         and (folder / "plan.sha256").is_file() and live(folder) is not None
     }
 
-    @torch.no_grad()
-    def answer(net, domain, question):
-        tokens = [256, *prompt(f"[{domain}] {question}", domain).encode()]
-        if len(tokens) >= net.config.context:
-            return ""
-        out = net.generate(tokens, min(96, net.config.context - len(tokens)))
-        return bytes(t for t in out if t < 256).decode("utf-8", errors="replace")
-
-    held = [c for c in curriculum_chains() if split_for(c[0]) == "validation"]
-    report: dict = {}
-    failures: dict = {}
-    for length in range(2, len(ORDER) + 1):
-        picked = [c for c in held if len(c[2]) == length][:count]
-        for setup, experts_used in (("Kern allein", {}), ("Kern + Experten", experts)):
-            right = 0
-            for _, task, steps in picked:
-                def ask(domain, question):
-                    return answer(experts_used.get(domain, core), domain, question)
-
-                where = failed_at(*run(task, ask), steps)
-                right += where is None
-                failures.setdefault(setup, Counter())[where or "richtig"] += 1
-            report.setdefault(length, {})[setup] = [right, len(picked)]
-    return {"experts": sorted(experts), "per_length": report,
-            "first_failure": {setup: dict(found.most_common()) for setup, found in failures.items()},
-            "goal_three_six_subject_chains": report[len(ORDER)]["Kern + Experten"][0] >= 3}
+    held = [c for c in curriculum_chains() if split_for(c[0]) == split]
+    report = _chain_report(held, core, experts, count, constrained)
+    if split != "validation":
+        report["split"] = split
+    return report

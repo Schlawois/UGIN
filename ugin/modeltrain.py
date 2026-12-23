@@ -41,12 +41,16 @@ def run_lock(output):
 def batch(dataset, indices, device):
     rows = [dataset[i] for i in indices]
     length = max(len(row[0]) for row in rows)
-    x = torch.full((len(rows), length), 258, dtype=torch.long, device=device)
+    # Built on the host and copied once, on CUDA from pinned memory without
+    # waiting, instead of two blocking copies per row.
+    x = torch.full((len(rows), length), 258, dtype=torch.long)
     y = torch.full_like(x, -100)
     for i, (tokens, labels, _) in enumerate(rows):
-        x[i, : len(tokens)] = torch.tensor(tokens, device=device)
-        y[i, : len(labels)] = torch.tensor(labels, device=device)
-    return x, y
+        x[i, : len(tokens)] = torch.tensor(tokens)
+        y[i, : len(labels)] = torch.tensor(labels)
+    if torch.device(device).type == "cuda":
+        x, y = x.pin_memory(), y.pin_memory()
+    return x.to(device, non_blocking=True), y.to(device, non_blocking=True)
 
 
 def draw_indices(generator, size, batch, accumulate, focus_indices=()):
@@ -310,7 +314,35 @@ def _batched_sums(model, dataset, indices, device):
     return sums
 
 
-@torch.no_grad()
+def _row_sums(model, dataset, indices, device, exact):
+    """Per row (loss sum, answer tokens, per answer position whether its
+    argmax is wrong (``exact``), row) from the one-row forwards, all queued
+    before the first value is read: two device syncs instead of ~8 per row."""
+    rows, losses, wrong = [], [], []
+    for index in indices:
+        item = dataset[index]
+        x, y = batch([item], [0], device)  # this row, read once
+        # Labels are -100 exactly before the answer, so its positions are
+        # known here instead of from a mask; cloned to a fresh tensor as the
+        # mask's copy was (CUDA may sum a row differently at another alignment).
+        start = len(item[2]["prefix"]) - 1
+        scores, expected = model(x)[0, start:].float().clone(), y[0, start:]
+        losses.append(F.cross_entropy(scores, expected, reduction="sum"))
+        if exact:
+            scores[:, BOS] = -torch.inf
+            scores[:, PAD] = -torch.inf
+            wrong.append(scores.argmax(-1) != expected)
+        rows.append((len(item[1]) - start, item[2]))
+    values = torch.stack(losses).tolist()
+    flags = torch.cat(wrong).tolist() if exact else []
+    sums, offset = {}, 0
+    for index, value, (tokens, row) in zip(indices, values, rows):
+        sums[index] = value, tokens, flags[offset : offset + tokens], row
+        offset += tokens
+    return sums
+
+
+@torch.inference_mode()
 def evaluate(model, dataset, limit=128, exact=False, indices=None, misses=True,
              batched=False):
     """``misses=False`` counts exact answers without generating the failed
@@ -335,26 +367,20 @@ def evaluate(model, dataset, limit=128, exact=False, indices=None, misses=True,
         or any(type(i) is not int or not 0 <= i < len(dataset) for i in indices)
     ):
         raise ValueError("Invalid fixed evaluation indices")
-    sums = _batched_sums(model, dataset, indices, device) if batched else {}
+    sums = (_batched_sums(model, dataset, indices, device) if batched
+            else _row_sums(model, dataset, indices, device, exact))
     for index in indices:
         if batched:
-            value, tokens = sums[index]
+            (value, tokens), wrong, row = sums[index], None, dataset[index][2]
         else:
-            x, y = batch(dataset, [index], device)
-            selected = y != -100
-            scores, expected = model(x)[selected].float(), y[selected]
-            value = F.cross_entropy(scores, expected, reduction="sum")
-            tokens = int(selected.sum())
-        if not math.isfinite(float(value)):
+            value, tokens, wrong, row = sums[index]
+        if not math.isfinite(value):
             raise ValueError("Nonfinite evaluation loss")
-        row = dataset[index][2]
         hit = 0
         if exact:
             # Greedy generation reproduces the reference exactly when each
             # reference token is the argmax after the ones before it (as in
             # exact_hits); a miss is generated from its first wrong token on.
-            scores[:, [BOS, PAD]] = -torch.inf
-            wrong = (scores.argmax(-1) != expected).tolist()
             hit = int(not any(wrong))
             if not hit and misses:
                 reference, first = list(row["answer"].encode()) + [EOS], wrong.index(True)
@@ -395,7 +421,7 @@ def evaluate(model, dataset, limit=128, exact=False, indices=None, misses=True,
     }
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def exact_hits(model, dataset, indices):
     """How many rows greedy generation answers exactly, with one pass per 32
     rows instead of one per answer byte: generation reproduces the reference

@@ -220,6 +220,26 @@ Lernordner unter `UGINDATA/learning/experts/<Fach>`:
   vom Kern aus weiter. Verglichen wird einmal je neuem Kernmodell, auf den
   Prüfaufgaben des Experten; dessen bisherige Runden bleiben als Verlauf.
 
+Ein Experte, der immer wieder scheitert, wird nie pausiert (Besitzer,
+23.11.2026). Nach 3 abgelehnten Runden mit gleichen Daten vom selben Modell
+steigt er eine Leiter hinauf:
+
+1. **härter:** neue Übungsaufgaben genau der Aufgabenarten, die sein
+   behaltenes Modell nicht kann (bis 400 je Art, nur im Training, nie in
+   Prüfung oder versiegeltem Teil), und doppelt so viele Schritte.
+2. **neu aus dem Kern:** dieselbe Übung mit neuen Aufgaben und doppelten
+   Schritten, gestartet vom aktuellen Modell des Kerns.
+3. **neu von Grund auf:** dieselbe Übung mit dreifachen Schritten, gestartet
+   von frischen Gewichten.
+
+Jede Stufe bekommt 3 Runden, danach kommt die nächste; nach Stufe 3 beginnt
+es wieder mit Stufe 1. Jede Runde der Leiter bekommt neue Übungsaufgaben,
+die die vorigen ersetzen. Geprüft wird immer gegen das behaltene Modell des
+Experten, mit denselben Regeln wie jede andere Runde. Eine angenommene
+Runde, neue Daten oder die Übernahme eines besseren Kernmodells setzen die
+Leiter zurück. In `state.json` steht bei jeder Runde der Leiter unter
+`escalation`, welche Stufe sie war und warum (`reason`).
+
 Scheitert eine Experten-Runde mit einem Fehler, lernt der Kern trotzdem
 weiter; der Fehler steht in `state.json` unter `expert_error`.
 `./dauerbetrieb.sh status` zeigt je Fach angenommene und gelaufene Runden.

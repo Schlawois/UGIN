@@ -194,9 +194,11 @@ Modell die Übernahmeprüfung für dieses Fach besteht
 ## Was der Lehrplan entscheidet
 
 Die eingebauten Aufgaben umfassen Mathematik, Physik, Programmierung,
-Sprache, Logik und Forschung. Vor jeder Runde vergleicht der Standardmodus
-`controlled` zwei Lernraten auf denselben Daten, mit denselben anfänglichen
-Gewichten und demselben Zufallsstart. Nur ein Versuch mit gemessenem
+Sprache, Logik und Forschung. Der Standardmodus `controlled` vergleicht vor
+einer Runde zwei Lernraten auf denselben Daten, mit denselben anfänglichen
+Gewichten und demselben Zufallsstart. Solange das Startmodell unverändert
+bleibt, geschieht das nur in jeder fünften Runde; die Runden dazwischen
+übernehmen die letzte Wahl. Nur ein Versuch mit gemessenem
 Validierungsgewinn ohne die festgelegten Regressionen kommt für die
 Auswahl infrage. Wenn kein Versuch diese Anforderungen erfüllt, wird die
 vorhandene Standardlernrate verwendet und genau dieser Ausgang vermerkt.
@@ -325,8 +327,10 @@ Dienstes **nicht durchgeführt**. Der Generatorbericht hält das fest.
 
 ## Forschung und Architektur in denselben Runden
 
-`init --explore` ergänzt nach jeder lokalen Trainingsauswertung einen festen,
+`init --explore` ergänzt nach der lokalen Trainingsauswertung einen festen,
 ressourcenüberwachten Forschungsaufruf und zwei Grapharchitekturversuche.
+Waren die letzten drei Forschungsvorschläge ungültig, geschieht das nach
+abgelehnten Runden nur noch in jeder zehnten Runde.
 Der tatsächliche eigene Modellstand erzeugt Fachbezeichnung, Hypothese,
 Solver und Prüfer. Ungültige Ausgaben werden gespeichert. Ohne externe
 Referenz werden keine Forschungsbehauptungen bestätigt. Mit

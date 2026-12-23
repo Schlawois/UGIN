@@ -25,12 +25,16 @@ from .modeltypes import build_model, configuration
 from .verbund import PLANNING
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def few_shot(model, training, validation, limit=12):
-    examples: dict[str, dict[str, Any]] = {}
-    for index in range(len(training)):
-        row = training[index][2]
-        examples.setdefault(row["domain"], row)
+    # The first train row of every domain, without reading all of them.
+    examples: dict[str, dict[str, Any]] = {
+        domain: training[index][2]
+        for domain, index in training.db.execute(
+            "SELECT domain, MIN(idx) FROM samples WHERE split=? GROUP BY domain",
+            (training.split,),
+        ).fetchall()
+    }
     result: dict[str, Any] = {
         "evaluated": 0,
         "without_demonstration_exact": 0,
@@ -197,9 +201,17 @@ def calibrate(checkpoint, data, output, device="cpu", limit=384):
         dataset = Dataset(data, "validation", model.config.context)
         try:
             pairs = []
-            for index in balanced_indices(dataset, limit):
-                x, y = batch(dataset, [index], model.embedding.weight.device)
-                pairs.append((model(x)[y != -100].float(), y[y != -100]))
+            # The forwards and the loss only; the division of the norm weight
+            # below stays under no_grad.
+            with torch.inference_mode():
+                for index in balanced_indices(dataset, limit):
+                    item = dataset[index]
+                    x, y = batch([item], [0], model.embedding.weight.device)
+                    # The answer positions without a mask (no device sync): labels
+                    # are -100 exactly before the answer. A fresh copy, as the
+                    # mask's was, instead of a view holding the whole row's logits.
+                    start = len(item[2]["prefix"]) - 1
+                    pairs.append((model(x)[0, start:].float().clone(), y[0, start:]))
         finally:
             dataset.close()
 
@@ -210,7 +222,8 @@ def calibrate(checkpoint, data, output, device="cpu", limit=384):
                     for logits, target in pairs]
             return sum(torch.stack(sums).tolist()) if sums else 0
 
-        temperature = min(TEMPERATURES, key=lambda value: (loss(value), abs(value - 1)))
+        with torch.inference_mode():
+            temperature = min(TEMPERATURES, key=lambda value: (loss(value), abs(value - 1)))
         model.norm.weight.div_(temperature)
     save_checkpoint(Path(output), model, None, state["step"], state["data_sha256"],
                     state["settings"], torch.Generator().manual_seed(271))

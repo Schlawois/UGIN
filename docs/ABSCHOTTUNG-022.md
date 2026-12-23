@@ -37,11 +37,3 @@ Den Käfig baut `ugin/jail.py` mit bubblewrap. Das Rechnersystem ist darin schre
 - prüft danach nach und meldet Übriggebliebenes als Fehler.
 
 Erst ein neuer Selbstverbesserungs-Zyklus gibt Sticks wieder Arbeit.
-
-## Bekannte Restpunkte
-
-- **Geschützte Dateien:** Der USD löst Hostnamen schon vor der Freigabe auf, und `/tmp` hat beim Chat-Experiment keine Größengrenze. Beides steckt in `security.py` bzw. `tools.py`. Diese Dateien sind geschützt und bleiben ohne Besitzerentscheidung unverändert.
-- **Prüfdaten auf Sticks:** Stick-Aufträge enthalten auch die zurückgehaltenen Prüfdaten. Die endgültige Annahme schützt das nicht auf, denn Bestätigungsläufe trainieren immer lokal.
-- **Strg+C und Not-Aus beenden zuerst die Käfig-Hülle:** Lernen verliert dabei den Stand seit dem letzten Checkpoint, höchstens etwa 5 Minuten.
-- **Speichergrenze im Käfig:** Die systemd-Speichergrenze pro Job fehlt dort. Es gilt nur die eigene Speicherüberwachung von UGIN.
-- **/run im Offline-Käfig:** Lokale Dienste unter `/run` (z. B. die Namensauflösung) sind im Offline-Käfig noch erreichbar; das Netz selbst nicht.
