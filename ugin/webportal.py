@@ -30,6 +30,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from . import appui
+from .appui import plain_page
 from .common import Denied, atomic_write, rpc
 from .netguard import GuardedHandler, GuardedServer, deadline
 
@@ -297,69 +299,67 @@ class Portal:
 
     # actions -----------------------------------------------------------
     def _brain(self, op, params=None):
-        if not self.brain_socket or not self.brain_socket.exists():
-            raise Denied("UGIN-Dienst läuft nicht (kein brain-Socket).")
-        return rpc(self.brain_socket, op, params or {})
-
-    def status(self):
-        from .resourceguard import gpu_status
-        from .trainservice import cpu_temperature
-
-        value = {"time": self.clock(), "cpu_temperature_c": cpu_temperature(),
-                 "gpu": gpu_status()}
         try:
-            brain = self._brain("status")
-            value["learning"] = brain.get("learning")
-            value["supervisor"] = brain.get("supervisor")
-            value["resource"] = brain.get("resource")
-            value["memory"] = brain.get("memory")
-            value["brain"] = "verbunden"
-        except (Denied, OSError) as exc:
-            value["brain"] = str(exc)[:200]
-            if self.learning_home:
-                from .supervisorctl import Supervisor
+            if self.brain_socket:
+                return rpc(self.brain_socket, op, params or {})
+        except (FileNotFoundError, ConnectionRefusedError):
+            pass  # no service listens there
+        raise appui.NotRunning("UGIN läuft auf dem PC gerade nicht. Starte es dort mit ./start.sh.")
 
-                supervisor = Supervisor.discover(self.learning_home)
-                value["supervisor"] = supervisor.status() if supervisor else None
+    def _trainers(self):
+        """(curriculum, continuous run beside it), each None if it is not set up."""
+        from .continuous import ContinuousRun
+        from .supervisorctl import Supervisor
+
+        supervisor = Supervisor.discover(self.learning_home) if self.learning_home else None
+        return supervisor, supervisor and ContinuousRun.discover(Path(self.learning_home).resolve().parent / "continuous")
+
+    def call(self, op, params=None):
+        """The page's calls reach the brain. While it does not run, the training state and its
+        buttons go straight to the training; a refusal of the brain stands. A brain that hangs
+        must not keep the owner from pausing or stopping, but a start needs its word."""
+        try:
+            return self._brain(op, params)
+        except OSError as exc:
+            supervisor, run = self._trainers()
+            if op == "status":
+                from .trainservice import cpu_temperature
+
+                reason = str(exc) if isinstance(exc, appui.NotRunning) else "UGIN antwortet auf dem PC gerade nicht."
+                return {"supervisor": supervisor and supervisor.status(), "continuous": run and run.status(),
+                        "temperature": cpu_temperature(), "safety": {"reason": reason}}
+            if supervisor is None or op not in ("learning.start", "learning.pause", "learning.stop"):
+                raise
+            if op == "learning.pause":
+                from .continuous import pause_training
+
+                return pause_training(supervisor, run)
+            if op == "learning.stop":
+                if run:
+                    run.stop()
+                return supervisor.stop()
+            if not isinstance(exc, appui.NotRunning):
+                raise
+            return (run or supervisor).start()
+
+    def stick_count(self):
+        if not self.sticks:
+            return None
+        hosts = self.sticks.overview()["hosts"]
+        return {"online": sum(bool(h["online"]) for h in hosts), "total": len(hosts)}
+
+    def machine_rows(self):
+        """More rows for "Technik": graphics card and self-improvement."""
+        from .resourceguard import gpu_status
+
+        rows = [["Grafikkarte", f"{d['temperature_c']:.0f} °C, {d['used_mib']:.0f} von {d['total_mib']:.0f} MB belegt"]
+                for d in gpu_status().get("devices", [])]
         if self.selfimprove_home and Path(self.selfimprove_home, "champion.json").exists():
             from . import selfimprove
 
             si = selfimprove.status(self.selfimprove_home)
-            value["selfimprove"] = {k: si[k] for k in
-                                    ("champion", "champion_status", "procedure_id",
-                                     "knowledge_records")}
-        if self.sticks:
-            value["workers"] = self.sticks.overview()
-        return value
-
-    def training(self, desired):
-        op = {"start": "learning.start", "pause": "learning.pause",
-              "stop": "learning.stop"}.get(desired)
-        if not op:
-            raise Denied("Unbekannte Trainingsaktion.")
-        try:
-            return self._brain(op)
-        except Denied:
-            if not self.learning_home:
-                raise
-            from .supervisorctl import Supervisor
-
-            supervisor = Supervisor.discover(self.learning_home)
-            if supervisor is None:
-                raise
-            return {"start": supervisor.start, "pause": supervisor.pause,
-                    "stop": supervisor.stop}[desired]()
-
-    def chat(self, message):
-        if not isinstance(message, str) or not 1 <= len(message) <= 4000:
-            raise Denied("Nachricht muss 1–4000 Zeichen haben.")
-        return self._brain("chat.submit", {"message": message})
-
-    def chat_job(self, job):
-        return self._brain("chat.job", {"job": job})
-
-    def history(self):
-        return self._brain("chat.history")
+            rows.append(["Selbstverbesserung", f"Version {si['champion']} ({si['champion_status']})"])
+        return rows
 
 
 def send_mail(home, subject, body):
@@ -386,40 +386,8 @@ def send_mail(home, subject, body):
 
 # ------------------------------------------------------------------ HTTP
 
-CSS = """
-:root{--bg:#f6f7f9;--fg:#15181d;--muted:#5d6673;--card:#fff;--line:#d9dee5;--accent:#2457c5;--bad:#b42318;--ok:#137333}
-@media (prefers-color-scheme:dark){:root{--bg:#111418;--fg:#e8ebef;--muted:#9aa4b1;--card:#1a1f25;--line:#2c333c;--accent:#7aa2ff;--bad:#ff8a80;--ok:#7ddc9a}}
-*{box-sizing:border-box}body{margin:0;font:16px/1.45 -apple-system,system-ui,sans-serif;background:var(--bg);color:var(--fg)}
-main{max-width:860px;margin:0 auto;padding:16px}h1{font-size:1.4rem;margin:.2rem 0 1rem}h2{font-size:1.05rem;margin:0 0 .6rem}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:0 0 14px}
-nav{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px}nav a{color:var(--accent);text-decoration:none}
-input,textarea,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);width:100%}
-button{background:var(--accent);color:#fff;border:0;cursor:pointer;width:auto;min-width:120px}
-.row{display:flex;gap:8px;flex-wrap:wrap}.row form{margin:0}.muted{color:var(--muted)}.error{color:var(--bad)}.ok{color:var(--ok)}
-dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
-.msg{border-top:1px solid var(--line);padding:8px 0}.msg b{display:block;color:var(--muted);font-size:.85rem}
-"""
-
-JS = """
-async function refresh(){const el=document.getElementById('live');if(!el)return;
-try{const r=await fetch('/api/status',{credentials:'same-origin'});if(!r.ok)return;const s=await r.json();
-el.textContent=JSON.stringify({temperatur_cpu:s.cpu_temperature_c,gpu:s.gpu,lehrplan:s.supervisor&&s.supervisor.effective,selbstverbesserung:s.selfimprove,worker:s.workers},null,1);}catch(e){}}
-setInterval(refresh,5000);
-"""
-
-
-def page(title, body, csrf=None, nav=True):
-    links = ('<nav><a href="/">Übersicht</a><a href="/chat">Chat</a>'
-             '<a href="/workers">Worker &amp; Sticks</a>'
-             f'<form method="post" action="/logout"><input type="hidden" name="csrf" value="{html.escape(csrf or "")}">'
-             '<button>Abmelden</button></form></nav>') if nav else ""
-    return (
-        "<!doctype html><html lang=de><head><meta charset=utf-8>"
-        '<meta name=viewport content="width=device-width,initial-scale=1">'
-        f"<title>{html.escape(title)} – UGIN</title>"
-        '<link rel=stylesheet href="/static/app.css"><script src="/static/app.js" defer></script>'
-        f"</head><body><main><h1>{html.escape(title)}</h1>{links}{body}</main></body></html>"
-    ).encode()
+MAX_CHAT = 4000
+BACK = '<p><a href="/">Zurück zu UGIN</a></p>'
 
 
 def form(action, fields, button, csrf=None):
@@ -428,6 +396,8 @@ def form(action, fields, button, csrf=None):
 
 
 def make_handler(portal):
+    api = appui.Api(portal.call, sticks=portal.stick_count, extra=portal.machine_rows, max_message=MAX_CHAT)
+
     class Handler(GuardedHandler, http.server.BaseHTTPRequestHandler):
         server_version = "UGIN"
         sys_version = ""
@@ -466,12 +436,9 @@ def make_handler(portal):
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
             self.send_header("Strict-Transport-Security", "max-age=31536000")
-            self.send_header("Content-Security-Policy",
-                             "default-src 'self'; frame-ancestors 'none'; form-action 'self'")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
+            for name, value in appui.SECURITY_HEADERS:
+                self.send_header(name, value)
             for name, value, age in cookies:
                 self.send_header("Set-Cookie", f"{name}={value}; Max-Age={age}; Path=/; "
                                  "Secure; HttpOnly; SameSite=Strict")
@@ -482,6 +449,10 @@ def make_handler(portal):
 
         def redirect(self, location, cookies=()):
             self.send(303, b"", cookies=cookies, location=location)
+
+        def json(self, status, value):
+            self.send(status, json.dumps(value, ensure_ascii=False, default=str).encode(),
+                      "application/json; charset=utf-8")
 
         def form_data(self):
             size = int(self.headers.get("Content-Length") or 0)
@@ -504,82 +475,53 @@ def make_handler(portal):
             if data is not None and not hmac.compare_digest(
                 data.get("csrf", ""), session["csrf"]
             ):
-                self.send(403, page("Abgelehnt", "<p class=error>Ungültiges Formular.</p>", nav=False))
+                self.send(403, plain_page("Abgelehnt", '<p class="error">Ungültiges Formular.</p>'))
                 return None
             return session
 
         # GET ---------------------------------------------------------
         def do_GET(self):
-            path = urlsplit(self.path).path
+            url = urlsplit(self.path)
+            path = url.path
             if path == "/static/app.css":
-                return self.send(200, CSS.encode(), "text/css; charset=utf-8")
+                return self.send(200, appui.CSS.encode(), "text/css; charset=utf-8")
             if path == "/static/app.js":
-                return self.send(200, JS.encode(), "text/javascript; charset=utf-8")
+                return self.send(200, appui.JS.encode(), "text/javascript; charset=utf-8")
             if path == "/login":
-                return self.send(200, page("Anmeldung", form(
-                    "/login", '<p><input type="password" name="password" autocomplete="current-password" placeholder="Passwort" required></p>',
-                    "Weiter"), nav=False))
+                return self.send(200, plain_page("Anmeldung", form(
+                    "/login", '<p><input type="password" name="password" autocomplete="current-password" placeholder="Passwort" aria-label="Passwort" required></p>',
+                    "Weiter")))
             if path == "/2fa":
                 email = form("/2fa/email", "", "Code per E-Mail senden") if portal.email_available() else ""
-                return self.send(200, page("Bestätigung", form(
+                return self.send(200, plain_page("Bestätigung", form(
                     "/2fa", '<input type="hidden" name="method" value="totp"><p>Code aus der Authenticator-App:</p>'
-                    '<p><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></p>',
-                    "Anmelden") + email, nav=False))
+                    '<p><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" aria-label="Code" required></p>',
+                    "Anmelden") + email))
             if path == "/2fa/email-code":
-                return self.send(200, page("E-Mail-Code", form(
+                return self.send(200, plain_page("E-Mail-Code", form(
                     "/2fa", '<input type="hidden" name="method" value="email"><p>Code aus der E-Mail:</p>'
-                    '<p><input name="code" inputmode="numeric" pattern="[0-9]{6}" required></p>', "Anmelden"), nav=False))
+                    '<p><input name="code" inputmode="numeric" pattern="[0-9]{6}" aria-label="Code" required></p>', "Anmelden")))
             session = self.authed()
             if session is None:
                 return None
-            if path == "/api/status":
-                return self.send(200, json.dumps(portal.status(), default=str).encode(),
-                                 "application/json")
             if path == "/":
-                status = portal.status()
-                sup = status.get("supervisor") or {}
-                si = status.get("selfimprove") or {}
-                controls = "".join(
-                    form("/training", f'<input type="hidden" name="desired" value="{d}">', label, session["csrf"])
-                    for d, label in (("start", "Training starten / fortsetzen"), ("pause", "Pause"), ("stop", "Stopp")))
-                body = (
-                    '<div class=card><h2>Training</h2><dl>'
-                    f"<dt>UGIN-Dienst</dt><dd>{html.escape(str(status.get('brain')))}</dd>"
-                    f"<dt>Lehrplan</dt><dd>{html.escape(str(sup.get('effective', '–')))} · Runden {sup.get('rounds_done', '–')}/{sup.get('rounds_planned', '–')}</dd>"
-                    f"<dt>Selbstverbesserung</dt><dd>Champion v{html.escape(str(si.get('champion', '–')))} ({html.escape(str(si.get('champion_status', '–')))})</dd>"
-                    f"<dt>CPU-Temperatur</dt><dd>{html.escape(str(status.get('cpu_temperature_c')))} °C</dd>"
-                    f"</dl><div class=row>{controls}</div></div>"
-                    '<div class=card><h2>Live</h2><pre id=live class=muted>lädt …</pre></div>'
-                )
-                return self.send(200, page("UGIN", body, session["csrf"]))
-            if path == "/chat":
-                query = parse_qs(urlsplit(self.path).query)
-                answer = ""
-                if "job" in query:
-                    job = portal.chat_job(query["job"][0][:64])
-                    answer = ('<p class=muted>UGIN denkt … Seite neu laden.</p>' if job.get("status") == "running"
-                              else f'<div class=msg><b>UGIN</b>{html.escape(str(job.get("answer", "")))}</div>')
-                try:
-                    history = portal.history()
-                except Denied as exc:
-                    history, answer = [], f"<p class=error>{html.escape(str(exc))}</p>"
-                messages = "".join(
-                    f'<div class=msg><b>{html.escape(str(m[0] if isinstance(m, (list, tuple)) else m.get("role", "")))}</b>'
-                    f'{html.escape(str(m[1] if isinstance(m, (list, tuple)) else m.get("text", m)))}</div>'
-                    for m in (history or [])[-20:])
-                body = ('<div class=card>' + form("/chat", '<p><textarea name="message" rows="3" maxlength="4000" required></textarea></p>',
-                        "Senden", session["csrf"]) + answer + "</div>"
-                        f"<div class=card><h2>Verlauf</h2>{messages or '<p class=muted>leer</p>'}</div>")
-                return self.send(200, page("Chat", body, session["csrf"]))
+                return self.send(200, appui.app_page(session["csrf"], api, portal=True))
             if path == "/workers":
                 body = (portal.sticks.render(session["csrf"]) if portal.sticks
-                        else "<div class=card><p class=muted>Worker-Gateway ist nicht verbunden.</p></div>")
-                return self.send(200, page("Worker & Sticks", body, session["csrf"]))
-            return self.send(404, page("Nicht gefunden", "", session["csrf"]))
+                        else '<div class="card"><p class="muted">Die Sticks sind gerade nicht eingeschaltet.</p></div>')
+                return self.send(200, plain_page("USB-Sticks", body, BACK))
+            if path.startswith("/api/"):
+                query = {k: v[0] for k, v in parse_qs(url.query).items()}
+                return appui.answer_json(self, lambda: api.get(path, query))
+            return self.send(404, plain_page("Nicht gefunden", BACK))
 
         # POST --------------------------------------------------------
         def do_POST(self):
             path = urlsplit(self.path).path
+            if path.startswith("/api/"):
+                if self.authed({"csrf": self.headers.get("X-UGIN") or ""}) is None:
+                    return None
+                return appui.answer_json(self, lambda: self.api_post(path))
             try:
                 data = self.form_data()
                 if path == "/login":
@@ -601,23 +543,22 @@ def make_handler(portal):
                 if path == "/logout":
                     portal.logout(self.cookie("ugin_session"), self.ip)
                     return self.redirect("/login", [("ugin_session", "", 0)])
-                if path == "/training":
-                    portal.training(data.get("desired", ""))
-                    portal.audit("training", self.ip, desired=data.get("desired"))
-                    return self.redirect("/")
-                if path == "/chat":
-                    job = portal.chat(data.get("message", ""))["job"]
-                    portal.audit("chat", self.ip)
-                    return self.redirect(f"/chat?job={job}")
                 if path.startswith("/workers/") and portal.sticks:
                     portal.sticks.action(path, data, portal, self.ip)
                     return self.redirect("/workers")
-                return self.send(404, page("Nicht gefunden", "", session["csrf"]))
+                return self.send(404, plain_page("Nicht gefunden", BACK))
             except Denied as exc:
                 login = path in ("/login", "/2fa", "/2fa/email")
-                target = "/login" if path == "/login" else "/2fa"
-                body = f'<div class=card><p class=error>{html.escape(str(exc))}</p><p><a href="{target if login else "/"}">Zurück</a></p></div>'
-                return self.send(400, page("Hinweis", body, nav=False))
+                target = "/2fa" if self.cookie("ugin_pending") in portal.pending else "/login"  # after 5 minutes only the password helps
+                body = f'<div class="card"><p class="error">{html.escape(str(exc))}</p><p><a href="{target if login else "/"}">Zurück</a></p></div>'
+                return self.send(400, plain_page("Hinweis", body))
+
+        def api_post(self, path):
+            data = appui.read_json_body(self)
+            value = api.post(path, data)
+            if value is not None:
+                portal.audit(path.removeprefix("/api/"), self.ip, **({"op": data["op"]} if path == "/api/action" else {}))
+            return value
 
     return Handler
 

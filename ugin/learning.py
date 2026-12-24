@@ -69,7 +69,7 @@ class Learner:
         old = self.store.get_state("learning", {})
         self.cycle = old.get("cycle", 0)
         self.state, self.goal, self.last_metrics = "idle", "", old.get("metrics", {})
-        self.thermal_paused = False
+        self.thermal_paused = self.stalled = False  # stalled: it paused itself, three rounds brought nothing
         self.recovery_required = old.get("state") in ("error", "committing")
         if self.recovery_required:
             self.state = "error"
@@ -93,6 +93,19 @@ class Learner:
         self.store.set_state("learning", value)
         self.store.event("learning", value)
         self.notify("learning", value)
+
+    def effective(self):
+        """What it does or was just told to do, in the words of the continuous run; ``state`` follows only with its next
+        step and is "idle" between two rounds too."""
+        if self.state == "error":
+            return "error"
+        if not (self.thread and self.thread.is_alive()):
+            return "stopped"
+        if self.stop_event.is_set():
+            return "stopping"
+        if self.pause_event.is_set():
+            return "stalled" if self.stalled else "paused" if self.state == "paused" else "pausing"
+        return "thermal_wait" if self.thermal_paused else "running"
 
     def suggest(self, metrics=None):
         metrics = metrics or self.brain.evaluate()
@@ -179,7 +192,7 @@ class Learner:
             if self.state != "paused":
                 self.transition(
                     "paused",
-                    "Temperaturgrenze" if self.thermal_paused else "Benutzerpause",
+                    "Temperaturgrenze" if self.thermal_paused else "Kein Fortschritt" if self.stalled else "Benutzerpause",
                 )
             self.stop_event.wait(0.2)
             temp = self.sensor()
@@ -284,7 +297,8 @@ class Learner:
             if cycles is None:
                 # Kein endloses Volllasttraining bei Plateau: spätestens nach drei
                 # erfolglosen Kandidaten pausieren und auf neue Aufgaben warten.
-                if count >= 3 and not self.last_metrics.get("promoted", False):
+                if count >= 3 and not self.last_metrics.get("promoted", False) and not self.pause_event.is_set():
+                    self.stalled = True
                     self.pause_event.set()
                 if self.interrupted():
                     break
@@ -302,6 +316,7 @@ class Learner:
             raise Denied(
                 "Integritätsprüfung/Wiederherstellung erforderlich; kein automatischer Neustart."
             )
+        self.stalled = False
         if self.thread and self.thread.is_alive():
             self.pause_event.clear()
             return

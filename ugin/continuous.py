@@ -561,6 +561,15 @@ class ContinuousRun:
         return {"status": "stop_requested"}
 
 
+def pause_training(supervisor, run):
+    """The owner's pause reaches everything that trains: the continuous run (None: not set up) and a curriculum
+    started beside it with ./train.sh start, which the run does not know."""
+    if run is not None and (run.running() or not supervisor.running()):
+        done = run.pause()
+        return supervisor.pause() if supervisor.running() else done
+    return supervisor.pause()
+
+
 STATES = {"running": "läuft", "pausing": "pausiert gleich", "paused": "pausiert",
           "stopping": "stoppt gleich", "stopped": "aus", "error": "Fehler",
           "thermal_wait": "wartet (zu warm)", "ram_wait": "wartet (zu wenig freier Arbeitsspeicher)",

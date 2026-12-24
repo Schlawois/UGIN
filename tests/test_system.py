@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -376,6 +377,15 @@ class LearningTests(TempTest):
 
     def test_chat_math_context_and_no_raw_errors(self):
         self.assertIn('405', self.app.chat.answer('15 × 27 erklären'))
+        for asked, shown in (('1.000 * 3', '= 3000\n'), ('1.234.567 + 1', '= 1234568\n'), ('1.250,50 * 2', '= 2501\n'), ('0.250 * 4', '= 1\n'), ('3.20 * 5', '= 16\n')):
+            self.assertIn(shown, self.app.chat.answer(asked))  # German thousands, as the worker reads them
+        for asked in ('2.5 + 1.125', '1.250 * 0.19', 'Was ist 0.125 + 1.125?'):
+            self.assertIn('Schreib Kommazahlen bitte mit Komma', self.app.chat.answer(asked))  # both readings in one line: ask, never guess
+        with patch.object(self.app.chat, 'model_runtime', SimpleNamespace(configured=True, serves=lambda domain: True)), \
+                patch.object(self.app.chat, 'delegate', side_effect=str) as delegate:
+            self.assertEqual(self.app.chat.answer('1.000 * 3'), '1000 * 3')  # the expert gets the same number as the tool
+            self.app.chat.answer('2.5 + 1.125')
+        delegate.assert_called_once()
         self.assertNotIn('Traceback', self.app.chat.answer('1/0'))
         self.app.chat.person = 'Testbert Beispiel'
         self.assertIn('Testbert', self.app.chat.answer('Wie heißt er mit Vornamen?'))
@@ -421,6 +431,62 @@ class LearningTests(TempTest):
         for _ in range(8):
             self.app.store.message('user', 'ä' * 10000)
         self.assertLess(len(canonical(self.app.store.messages())), 46000)
+        self.app.store.message('assistant', 'x' * 60000)  # a very long last answer must not empty the page
+        self.assertEqual([len(body) for _, body in self.app.store.messages()], [60000])
+
+    def test_the_learner_says_at_once_what_it_was_told(self):
+        learner, at_work, go_on = self.app.learner, threading.Event(), threading.Event()
+
+        def one_cycle(epochs):  # a step that takes its time and brings nothing
+            learner.transition('training')
+            at_work.set()
+            go_on.wait(20)
+            learner.transition('idle')
+
+        def reached(effective):
+            until = time.monotonic() + 20
+            while learner.effective() != effective and time.monotonic() < until:
+                time.sleep(.01)
+            self.assertEqual(learner.effective(), effective)
+
+        self.assertEqual(learner.effective(), 'stopped')
+        with patch.object(learner, 'one_cycle', one_cycle), patch.object(learner, 'sensor', return_value=None):
+            learner.start()
+            self.assertTrue(at_work.wait(20))
+            self.assertEqual(learner.effective(), 'running')
+            learner.pause()
+            self.assertEqual((learner.effective(), learner.state), ('pausing', 'training'))
+            learner.start()
+            self.assertEqual(learner.effective(), 'running')
+            go_on.set()
+            reached('stalled')  # after three rounds without progress it pauses itself, and says so
+            self.assertEqual(self.app.status()['learning']['effective'], 'stalled')
+            reached('stalled')
+            learner.stop()
+            learner.thread.join(20)
+        self.assertEqual(learner.effective(), 'stopped')
+        learner.transition('committing')  # the power goes while it saves
+        again = Learner(learner.brain, learner.checkpoints, learner.store, learner.root)
+        with patch.object(self.app, 'learner', again):
+            again.structure_request, again.experience = learner.structure_request, learner.experience
+            status = self.app.status()
+        self.assertIn('nicht fertig gespeichert', status['learning']['error'])
+        self.assertEqual(status['suggestion']['status'], 'gesperrt')
+        learner.transition('stopped')
+
+    def test_a_decided_suggestion_is_not_offered_again(self):
+        def decide(accept):
+            return self.app.handle(os.getuid(), {'op': 'suggestion.decide', 'params': {'accept': accept}})['status']
+
+        self.assertEqual(self.app.suggestion()['status'], 'vorgeschlagen')
+        self.assertEqual(decide(False), 'abgelehnt')
+        self.assertEqual(self.app.suggestion()['status'], 'abgelehnt')
+        with patch('ugin.app.time.time', return_value=time.time() + self.app.DECLINE_SECONDS + 1):
+            self.assertEqual(self.app.suggestion()['status'], 'vorgeschlagen')  # the next day
+        with patch.object(self.app.learner, 'run', self.app.learner.stop_event.wait):
+            self.assertEqual(decide(True), 'angenommen')
+            self.assertEqual(self.app.suggestion()['status'], 'angenommen')  # it learns already
+            self.app.learner.stop()
 
     def test_seed_and_fresh_weights(self):
         self.assertGreater(self.app.learner.brain.steps, 0)

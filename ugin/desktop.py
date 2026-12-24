@@ -1,5 +1,6 @@
 """Tk-Desktop: drei Live-Spalten links, Vorschläge darunter, Chat rechts.
 
+Seit 0.31 die Reserve zur Seite im Browser (appui): ./start.sh --window.
 Netzwerk, Training und IPC laufen nie im Tk-Hauptthread.
 """
 
@@ -12,46 +13,12 @@ import tkinter as tk
 from functools import partial
 from tkinter import ttk
 
+from .appui import continuous_headline, learning_mode
 from .common import rpc
 from .research_capabilities import is_research_message
 
 BG, PANEL, TEXT, MUTED, ACCENT = "#101114", "#1b1d22", "#eceef1", "#adb3bf", "#78c6ad"
 ACTIVE, ACTIVE_HOVER = "#2f6fd6", "#4a86e8"  # the button of the current mode
-
-
-def continuous_headline(run):
-    from .continuous import SLOT_NAMES, STATES
-
-    line = "Dauerbetrieb · " + STATES.get(run["effective"], run["effective"])
-    if run.get("slot"):
-        line += " · gerade " + SLOT_NAMES.get(run["slot"], run["slot"])
-        learning = run.get("learning") or {}
-        if run["slot"] == "learning" and learning:
-            line += f" (Runde {learning.get('rounds_done', '?')}/{learning.get('rounds_planned', '?')})"
-    model = (run.get("learning") or {}).get("model") or {}
-    if model.get("layers"):
-        line += f" · Modell: {model['layers']} Schichten"
-    return line
-
-
-def learning_mode(status):
-    """Which training button shows the current mode: running, paused or stopped."""
-    run = status.get("continuous")
-    if run and run.get("effective"):  # the continuous run drives the buttons
-        if run["effective"] in ("paused", "pausing"):
-            return "paused"
-        return "running" if run["effective"] in (
-            "running", "resting", "thermal_wait", "ram_wait") else "stopped"
-    supervisor = status.get("supervisor")
-    if supervisor:
-        effective = supervisor.get("effective")
-        if effective in ("paused", "pausing"):
-            return "paused"
-        return "running" if effective == "running" else "stopped"
-    state = (status.get("learning") or {}).get("state")
-    if state == "paused":
-        return "paused"
-    return "stopped" if state in (None, "idle", "stopped", "error") else "running"
 
 
 class Desktop:

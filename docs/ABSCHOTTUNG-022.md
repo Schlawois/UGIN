@@ -13,7 +13,7 @@ UGIN darf deine Dateien und das Internet lesen. Schreiben darf es nur in seinen 
 | Von UGIN erzeugter Code (Experimente, Forschungsvorschläge) | strengste Sandbox, Systemaufruf-Filter | nein | nur temporär |
 | USD, SÜU, Desktop | ohne Käfig: das sind die Schutzdienste selbst und deine Oberfläche | | |
 
-Den Käfig baut `ugin/jail.py` mit bubblewrap. Das Rechnersystem ist darin schreibgeschützt. `/tmp` und `/dev/shm` sind privat. Der Laufzeitordner deiner Sitzung ist unsichtbar: D-Bus, der systemd-Benutzerdienst und Wayland. Damit kann UGIN keine Dienste, Autostart- oder Cron-Einträge anlegen. Ebenfalls unsichtbar sind der USD-Zustand mit den Schlüsseln, der Freigabe-Socket und für `offline` auch die Portal-Geheimnisse. Fehlt bubblewrap, startet nichts.
+Den Käfig baut `ugin/jail.py` mit bubblewrap. Das Rechnersystem ist darin schreibgeschützt. `/tmp` und `/dev/shm` sind privat. Der Laufzeitordner deiner Sitzung ist unsichtbar: D-Bus, der systemd-Benutzerdienst und Wayland. Damit kann UGIN keine Dienste, Autostart- oder Cron-Einträge anlegen. Ebenfalls unsichtbar sind der USD-Zustand mit den Schlüsseln, der Freigabe-Socket, für `offline` auch die Portal-Geheimnisse und für `online` die Ordner der verbreiteten Browser: Mit einem Cookie daraus käme ein Prozess mit Netz auf deine Seite am PC. Fehlt bubblewrap, startet nichts.
 
 ## Freigaben
 

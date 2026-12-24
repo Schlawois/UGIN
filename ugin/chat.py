@@ -608,21 +608,27 @@ class Chat:
             r"(?i)\b(berechne|bitte|und|erkläre|erklären|was ist|rechne)\b", "", text
         ).strip(" ?.!")
         if re.fullmatch(r"[\d\s.,+*/×÷^%()=xX\-]+", expression or " "):
+            # The tool reads every point as a comma: "1.000 * 3" was 3. A point before three digits separates thousands.
+            plain = re.sub(r"(?<![\d.,])[1-9]\d{0,2}(?:\.\d{3})+(?![\d.])", lambda m: m[0].replace(".", ""), expression)
+            if plain != expression and re.search(r"\d\.\d", plain):
+                return "Hier steht der Punkt einmal wie ein Komma und einmal wie ein Tausenderpunkt. Schreib Kommazahlen bitte mit Komma, zum Beispiel 2,5 + 1,125."
             if (
                 self.model_runtime is not None
                 and self.model_runtime.serves("Mathematik")
                 and "erklär" not in lower
             ):
-                delegated = self.delegate(expression)
+                delegated = self.delegate(plain)
                 if delegated:
                     return delegated
-            value = calculate(expression)
+            value = calculate(plain)
             multiplication = re.fullmatch(r"(\d+)\s*[×*xX]\s*(\d+)", expression)
             explanation = ""
             if multiplication and ("erklär" in lower):
                 a, b = map(int, multiplication.groups())
                 tens, ones = divmod(b, 10)
                 explanation = f"\nZerlegung: {a} × {tens * 10} + {a} × {ones} = {a * tens * 10} + {a * ones} = {a * b}."
+            if plain != expression:
+                explanation += "\nAnnahme: Punkt trennt Tausender"
             return f"{expression} = {value}{explanation}\nErgebnis des exakten Rechenwerkzeugs, nicht des neuronalen Modells."
         return self.neural(text)
 

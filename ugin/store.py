@@ -68,7 +68,7 @@ class Store:
         result, size = [], 0
         for role, body in rows:
             required = len(canonical([role, body]))
-            if size + required > 45000:
+            if size + required > (45000 if result else 64000):  # one very long last answer still fits a reply on its own
                 break
             result.append((role, body))
             size += required

@@ -138,6 +138,17 @@ class DesktopSupervisorTests(unittest.TestCase):
         self.call("learning.stop")
         self.assertEqual(read(home / "request.json")["desired"], "stop")
         self.assertEqual(read(self.home / "request.json")["desired"], "stop")
+        # The curriculum runs on its own (./train.sh start) while the continuous run is off: pause reaches it.
+        with patch.object(type(self.app.supervisor), "running", return_value=True):
+            self.call("learning.pause")
+        self.assertEqual(read(self.home / "request.json")["desired"], "pause")
+        self.assertEqual(read(home / "request.json")["desired"], "stop")
+        # Then "Weiterlernen" starts the continuous run beside it, which does not know it: the next pause reaches both.
+        self.call("learning.stop")
+        with patch.object(type(self.app.supervisor), "running", return_value=True), \
+                patch.object(continuous.ContinuousRun, "running", return_value=True):
+            self.call("learning.pause")
+        self.assertEqual([read(place / "request.json")["desired"] for place in (self.home, home)], ["pause", "pause"])
 
     def test_suggestion_comes_from_the_plan_and_accepting_makes_a_wish(self):
         from ugin import topics

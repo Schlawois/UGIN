@@ -486,13 +486,14 @@ def _serve(home, facts_path, learning, reader, thermal, stop, retry):
 
 def start(facts):
     """For ./dauerbetrieb.sh: ``run --wait`` in the online jail with the portal
-    secrets (UGINDATA/web) and USD state hidden, as in the demo. This process
-    stays bwrap's parent: --die-with-parent would end the jail with the shell."""
+    secrets (UGINDATA/web), USD state and browser profiles hidden, as in the demo. This
+    process stays bwrap's parent: --die-with-parent would end the jail with the shell."""
     from . import jail
+    from .appui import browser_folders
 
     data = jail.data_home()
     child = subprocess.Popen(
-        jail.prefix("online", hidden=jail.guarded(data / "state") + [data / "web"])
+        jail.prefix("online", hidden=jail.guarded(data / "state") + [data / "web"] + browser_folders())
         + [sys.executable, "-m", "ugin.acquirer", "run", "--wait", "--facts", str(facts)])
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: child.terminate())

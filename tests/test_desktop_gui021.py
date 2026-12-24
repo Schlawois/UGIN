@@ -29,6 +29,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from test_dispatch_staging020 import wait_until_accepting
 from ugin.learning import temperature
 from ugin.learningplan import initialize, read
 from ugin.resourceguard import THERMAL_PAUSE_C
@@ -53,12 +54,14 @@ class ModeTests(unittest.TestCase):
         for state, mode in [("training", "running"), ("measuring", "running"),
                             ("paused", "paused"), ("idle", "stopped"), (None, "stopped")]:
             self.assertEqual(learning_mode({"learning": {"state": state}}), mode)
-        # The continuous run, when set up, decides (it drives the buttons).
+        # The continuous run, when set up, decides (it drives the buttons), unless it is off
+        # and the curriculum was started on its own (./train.sh start): that must stay stoppable.
         for effective, mode in [("running", "running"), ("resting", "running"),
                                 ("thermal_wait", "running"), ("pausing", "paused"),
-                                ("stopping", "stopped"), ("stopped", "stopped")]:
+                                ("stopping", "stopped"), ("stopped", "running"), ("error", "running")]:
             self.assertEqual(learning_mode({"continuous": {"effective": effective},
-                                            "supervisor": {"effective": "running"}}), mode)
+                                            "supervisor": {"effective": "running", "running": True}}), mode)
+        self.assertEqual(learning_mode({"continuous": {"effective": "stopped"}, "supervisor": {"effective": "ready"}}), "stopped")
 
     def test_buttons_of_the_current_mode_turn_blue(self):
         if not os.environ.get("DISPLAY"):
@@ -80,7 +83,7 @@ class ModeTests(unittest.TestCase):
         def show(effective, lab):
             desktop.update_status({
                 "learning": {"cycle": 0, "state": "idle", "goal": ""},
-                "supervisor": {"effective": effective, "running": effective == "running",
+                "supervisor": {"effective": effective, "running": effective in ("running", "pausing"),  # as supervisorctl reports it
                                "rounds_done": 1, "rounds_planned": 2, "phase": effective},
                 "worldlab": {"state": lab}, "temperature": None, "events": [],
                 "resource": {"max_rss_mb": 1, "cpu_seconds": 1}, "domains": [],
@@ -169,11 +172,8 @@ class DesktopClickTests(unittest.TestCase):
             server.join(timeout=5)
 
         self.addCleanup(halt_server)
-        until = time.monotonic() + 10
-        while not self.socket.exists():
-            if time.monotonic() > until or not server.is_alive():
-                self.fail("App socket did not appear")
-            time.sleep(0.05)
+        if not wait_until_accepting(self.socket, timeout=10):
+            self.fail("App socket did not appear")
 
         import tkinter as tk
 

@@ -80,8 +80,10 @@ def main():
     args = sys.argv[1:]
     if len(args) < 3 or args[0] not in ROLES or args[1] != "--":
         raise SystemExit("Aufruf: python -m ugin.jail {offline|online} -- BEFEHL ...")
-    state = data_home() / "state"
-    hidden = guarded(state) + ([data_home() / "web"] if args[0] == "offline" else [])
+    from .appui import browser_folders
+
+    # Portal and stick gateway share the network with the page on this PC: a browser's cookie would open it for them.
+    hidden = guarded(data_home() / "state") + ([data_home() / "web"] if args[0] == "offline" else browser_folders())
     # An owner-chosen learning folder outside UGINDATA is UGIN data too.
     learning = os.environ.get("UGIN_LEARNING_HOME")
     # Only an existing one: "./train.sh init" must create a new home itself.

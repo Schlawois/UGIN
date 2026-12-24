@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ugin-onebrain"
-version = "0.19.0"
+version = "0.26.0"
 description = "Eigener neuronaler Forschungskern mit separater Sicherheitsarchitektur"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24,<3"]

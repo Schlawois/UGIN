@@ -120,7 +120,7 @@ Freie Antworten nennen passende Einträge der Wissensbasis vor der Modellausgabe
 sudo /opt/ugin-onebrain-0.10.0/emergency-stop.sh
 ```
 
-Die Dienste respektieren Stopps und starten nicht eigenmächtig neu. Demo: Fenster schließen. Vor Sicherung alle Dienste stoppen und Daten, Konfiguration und passenden Code gemeinsam sichern. Schlüssel und Freigabejournal gehören nur in geschützte Administratorbackups. Geordneter App-Abschluss sichert das Gedächtnis; atomare Checkpoints behalten den Vorgänger.
+Die Dienste respektieren Stopps und starten nicht eigenmächtig neu. Demo: in UGIN unter „Mehr“ auf „UGIN beenden“ drücken oder Strg+C im Terminal; nur die Seite zu schließen reicht nicht. Vor Sicherung alle Dienste stoppen und Daten, Konfiguration und passenden Code gemeinsam sichern. Schlüssel und Freigabejournal gehören nur in geschützte Administratorbackups. Geordneter App-Abschluss sichert das Gedächtnis; atomare Checkpoints behalten den Vorgänger.
 
 Bei beschädigtem Checkpoint wird pausiert. Wiederherstellung nur aus geprüftem vollständigem Backup bei gestoppten Diensten. Freigabejournale nicht unbedacht zurückrollen: alte offene Anträge verwerfen, Sitzungen/Schlüssel rotieren. Ein universelles automatisches Recoverywerkzeug ist nicht implementiert. Rootwartungsbackups ermöglichen manuelle Rücknahme mit erneutem Integritätsanker, keine unkontrollierte automatische Wiederholung.
 

@@ -75,6 +75,7 @@ class Supervisor:
                 for rounds in [read(path)["rounds"]]
             },
             "current": state.get("current"),
+            "expert_subject": state.get("expert_subject"),  # only while an expert round of this subject is open
             "error": state.get("error"),
         }
         if state.get("current"):

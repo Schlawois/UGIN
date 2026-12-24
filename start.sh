@@ -12,6 +12,6 @@ fi
 runtime_python="${runtime_python:-$PWD/.venv/bin/python}"
 [[ -x "$runtime_python" ]] || { echo 'Python-Laufzeit fehlt; install.sh bzw. setup-training.sh ausführen.' >&2; exit 2; }
 if [[ -S /run/ugin-brain/api.sock ]]; then
-    exec "$runtime_python" -m ugin desktop --socket /run/ugin-brain/api.sock
+    exec "$runtime_python" -m ugin desktop --socket /run/ugin-brain/api.sock "$@"
 fi
 exec "$runtime_python" -m ugin demo "$@"

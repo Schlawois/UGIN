@@ -188,7 +188,7 @@ class App:
             raise Denied("Ungültige Nachricht.")
         with self.jobs_lock:
             if any(v["status"] == "running" for v in self.jobs.values()):
-                raise Denied("Eine Chat-Aufgabe läuft bereits.")
+                raise Denied("UGIN beantwortet gerade eine andere Nachricht. Bitte gleich noch einmal senden.")
             self.jobs = {k: v for k, v in self.jobs.items() if v["status"] == "running"}
             jid = secrets.token_hex(12)
             self.jobs[jid] = {"status": "running"}
@@ -250,12 +250,19 @@ class App:
                 continuous = ContinuousRun(self.continuous_home).status()
             except (OSError, ValueError, KeyError) as exc:
                 continuous = {"backend": "continuous", "error": str(exc)[:300]}
+        effective, stored = self.learner.effective(), self.store.get_state("learning", {})
+        problem = None
+        if effective == "error":  # after a cut while saving nothing but the unfinished state tells of it
+            problem = stored["detail"] if stored.get("state") == "error" else "Der letzte Lernstand wurde nicht fertig gespeichert. Das Lernen bleibt gesperrt, bis er geprüft ist."
         return {
             "chat_model": self.model_runtime.status(),
+            "chat_busy": any(job["status"] == "running" for job in list(self.jobs.values())),
             "supervisor": supervisor,
             "continuous": continuous,
             "learning": {
                 "state": self.learner.state,
+                "effective": effective,
+                "error": problem,
                 "cycle": self.learner.cycle,
                 "goal": self.learner.goal,
                 "model": "byte-transformer",
@@ -267,8 +274,7 @@ class App:
             "domains": domains,
             "temperature": temperature(),
             "safety": safety,
-            "suggestion": (self.curriculum_suggestion() if self.supervisor is not None
-                           else self.learner.suggest()),
+            "suggestion": self.suggestion(),
             "practice": self.learner.experience.summary(),
             "worldlab": self.worldlab.status(),
             "pid": os.getpid(),
@@ -299,6 +305,25 @@ class App:
 
     DECLINE_SECONDS = 24 * 3600  # a declined subject is not offered again for a day
 
+    def declined(self):
+        now = time.time()
+        return {d for d, at in self.store.get_state("declined_suggestions", {}).items() if now - at < self.DECLINE_SECONDS}
+
+    def decline(self, domain):
+        self.store.set_state("declined_suggestions", self.store.get_state("declined_suggestions", {}) | {domain: time.time()})
+
+    def suggestion(self):
+        if self.supervisor is not None:
+            return self.curriculum_suggestion()
+        value = self.learner.suggest()
+        if self.learner.thread and self.learner.thread.is_alive():  # accepting only starts the learning, and it runs
+            value["status"] = "angenommen"
+        elif self.learner.recovery_required:  # accepting would be refused
+            value["status"] = "gesperrt"
+        elif value["domain"] in self.declined():
+            value["status"] = "abgelehnt"
+        return value
+
     def curriculum_suggestion(self):
         """The weakest subject of the latest curriculum review that is no
         learning wish yet, offered as one (decision 14: focus until mastered)."""
@@ -319,9 +344,7 @@ class App:
         if not domains:
             return empty | {"reason": "Noch keine geprüfte Lernrunde." + note}
         wished = {w["name"].casefold() for w in wishes}
-        now = time.time()
-        declined = {d for d, at in self.store.get_state("declined_suggestions", {}).items()
-                    if now - at < self.DECLINE_SECONDS}
+        declined = self.declined()
         open_ = [d for d in domains if d.casefold() not in wished and d not in declined]
         if not open_:
             return empty | {"reason": "Alle Fächer sind Lernwünsche oder für heute abgelehnt."
@@ -348,8 +371,7 @@ class App:
                     "message": "Der Vorschlag hat sich gerade geändert; bitte neu entscheiden."}
         self.store.event("suggestion_decision", {"accepted": accept, "suggestion": suggestion})
         if not accept:
-            declined = self.store.get_state("declined_suggestions", {})
-            self.store.set_state("declined_suggestions", declined | {domain: time.time()})
+            self.decline(domain)
             return {"status": "abgelehnt",
                     "message": f"{domain} wird heute nicht mehr vorgeschlagen."}
         topics.wish(self.supervisor.home, domain)
@@ -366,8 +388,7 @@ class App:
         from . import continuous
 
         if op == "learning.pause":
-            run = continuous.ContinuousRun.discover(self.continuous_home)
-            return run.pause() if run else self.supervisor.pause()
+            return continuous.pause_training(self.supervisor, continuous.ContinuousRun.discover(self.continuous_home))
         with self.worldlab.guard:
             if self.worldlab.busy:
                 raise Denied("Weltlabor zuerst stoppen; keine parallelen Trainingsläufe.")
@@ -511,15 +532,15 @@ class App:
             and set(p) in ({"accept"}, {"accept", "domain"})
             and type(p["accept"]) is bool
         ):
-            self.store.event(
-                "suggestion_decision",
-                {"accepted": p["accept"], "suggestion": self.learner.suggest()},
-            )
+            suggestion = self.learner.suggest()
+            self.store.event("suggestion_decision", {"accepted": p["accept"], "suggestion": suggestion})
             if p["accept"]:
                 with self.worldlab.guard:
                     if self.worldlab.busy:
                         raise Denied("Weltlabor zuerst stoppen.")
                     self.learner.start()
+            else:
+                self.decline(suggestion["domain"])
             return {"status": "angenommen" if p["accept"] else "abgelehnt"}
         if op == "diagnostics" and not p:
             path = self.root / "diagnostics" / "errors.log"

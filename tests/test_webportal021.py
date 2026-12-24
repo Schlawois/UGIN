@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
+from test_dispatch_staging020 import wait_until_accepting
 from ugin import webportal as wp
 from ugin.common import Denied, serve
 
@@ -238,10 +239,7 @@ class HttpsEndToEndTests(unittest.TestCase):
         self.socket = root / "brain.sock"
         threading.Thread(target=serve, args=(self.socket, brain, self.stop),
                          daemon=True).start()
-        for _ in range(300):
-            if self.socket.exists():
-                break
-            threading.Event().wait(0.01)
+        self.assertTrue(wait_until_accepting(self.socket))
         self.portal = wp.Portal(self.home, self.socket, clock=self.clock)
         cert, key = wp.make_certificate(self.home)
         self.server = wp.serve(self.portal, "127.0.0.1", 0, cert, key)
@@ -255,11 +253,11 @@ class HttpsEndToEndTests(unittest.TestCase):
         self.stop.set()
         self.temp.cleanup()
 
-    def request(self, method, path, form=None, cookies=None, port=None):
+    def request(self, method, path, form=None, cookies=None, port=None, data=None, csrf=None):
         conn = http.client.HTTPSConnection("127.0.0.1", port or self.server.server_address[1],
                                            context=self.context, timeout=10)
-        headers = {}
-        body = None
+        headers = {"X-UGIN": csrf} if csrf else {}
+        body = json.dumps(data) if data is not None else None
         if form is not None:
             body = urlencode(form)
             headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -286,8 +284,11 @@ class HttpsEndToEndTests(unittest.TestCase):
     def test_unauthenticated_requests_go_to_login(self):
         response, _ = self.request("GET", "/")
         self.assertEqual((response.status, response.getheader("Location")), (303, "/login"))
-        response, _ = self.request("GET", "/api/status")
-        self.assertEqual(response.status, 303)
+        for method, path in (("GET", "/api/view"), ("GET", "/api/history"), ("GET", "/workers"),
+                             ("POST", "/api/message"), ("POST", "/api/action")):
+            response, _ = self.request(method, path, data={} if method == "POST" else None)
+            self.assertEqual((response.status, response.getheader("Location")), (303, "/login"), path)
+        self.assertEqual(self.calls, [])
         response, body = self.request("GET", "/login")
         self.assertEqual(response.status, 200)
         self.assertIn("default-src 'self'", response.getheader("Content-Security-Policy"))
@@ -376,25 +377,94 @@ class HttpsEndToEndTests(unittest.TestCase):
         cookies = self.login()
         response, body = self.request("GET", "/", cookies=cookies)
         self.assertEqual(response.status, 200)
-        self.assertIn(b"verbunden", body)
         csrf = body.split(b'name="csrf" value="')[1].split(b'"')[0].decode()
-        response, _ = self.request("POST", "/training", {"desired": "start"}, cookies)
+        response, body = self.request("GET", "/api/view", cookies=cookies)
+        view = json.loads(body)
+        self.assertEqual((view["learning"]["mode"], view["sticks"]), ("stopped", None))
+        start = {"op": "learning.start"}
+        response, _ = self.request("POST", "/api/action", cookies=cookies, data=start)
         self.assertEqual(response.status, 403)  # missing CSRF token
         self.assertNotIn("learning.start", self.calls)
-        response, _ = self.request("POST", "/training", {"desired": "start", "csrf": csrf}, cookies)
-        self.assertEqual(response.status, 303)
+        response, _ = self.request("POST", "/api/action", cookies=cookies, data=start, csrf=csrf)
+        self.assertEqual(response.status, 200)
         self.assertIn("learning.start", self.calls)
-        response, _ = self.request("POST", "/chat", {"message": "Hallo", "csrf": csrf}, cookies)
-        self.assertEqual(response.getheader("Location"), "/chat?job=abc123")
-        response, body = self.request("GET", "/chat?job=abc123", cookies=cookies)
-        self.assertIn(b"Hallo &lt;b&gt;Welt&lt;/b&gt;", body)  # escaped, no HTML injection
+        response, body = self.request("POST", "/api/message", cookies=cookies, data={"text": "Hallo"}, csrf=csrf)
+        self.assertEqual(json.loads(body), {"job": "abc123", "moved": True})  # the page had not loaded the conversation
+        response, body = self.request("GET", "/api/job?id=abc123", cookies=cookies)
+        # Data, never a page: the script inserts it as text, so no HTML injection.
+        self.assertIn("application/json", response.getheader("Content-Type"))
+        self.assertEqual(json.loads(body)["answer"]["shown"], [["text", "Hallo <b>Welt</b>"]])
+        response, _ = self.request("POST", "/api/message", cookies=cookies, data={"text": "x" * 4001}, csrf=csrf)
+        self.assertEqual(response.status, 400)
+        response, _ = self.request("POST", "/api/quit", cookies=cookies, data={}, csrf=csrf)
+        self.assertEqual(response.status, 404)  # ending UGIN is for the owner's own PC only
         response, _ = self.request("POST", "/logout", {"csrf": csrf}, cookies)
         response, _ = self.request("GET", "/", cookies=cookies)
         self.assertEqual(response.status, 303)
         log = (self.home / "audit.jsonl").read_text()
         self.assertIn("login_ok", log)
+        self.assertIn('"op": "learning.start"', log)
         self.assertNotIn(PASSWORD, log)
+        self.assertNotIn("Hallo", log)
         self.assertEqual(os.stat(self.home / "audit.jsonl").st_mode & 0o777, 0o600)
+
+    def test_training_state_without_the_brain(self):
+        cookies = self.login()
+        self.portal.brain_socket = None
+        response, body = self.request("GET", "/api/view", cookies=cookies)
+        view = json.loads(body)
+        self.assertEqual(response.status, 200)
+        self.assertFalse(view["safety"]["fine"])
+        self.assertIn("läuft auf dem PC gerade nicht", view["safety"]["note"])
+        response, body = self.request("GET", "/api/history", cookies=cookies)
+        self.assertEqual(response.status, 503)
+        self.assertIn("./start.sh", json.loads(body)["error"])
+
+    def test_the_buttons_without_the_brain_and_its_refusals(self):
+        calls = []
+
+        class Trainer:
+            def __init__(self, name, running):
+                self.name, self.on = name, running
+
+            def running(self):
+                return self.on
+
+            def status(self):
+                return {"effective": "running" if self.on else "stopped", "slot": None}
+
+            def __getattr__(self, op):
+                return lambda: calls.append((self.name, op)) or {}
+
+        plan, run = Trainer("Lehrplan", True), Trainer("Dauerbetrieb", True)
+        self.portal.brain_socket = None
+        with mock.patch.object(wp.Portal, "_trainers", return_value=(plan, run)):
+            self.assertEqual(self.portal.call("status")["continuous"]["effective"], "running")
+            for op in ("start", "pause", "stop"):
+                self.portal.call("learning." + op)
+            run.on = False
+            self.portal.call("learning.pause")  # only the curriculum runs
+            self.assertEqual(calls, [("Dauerbetrieb", "start"), ("Dauerbetrieb", "pause"), ("Lehrplan", "pause"), ("Dauerbetrieb", "stop"),
+                                     ("Lehrplan", "stop"), ("Lehrplan", "pause")])
+            calls.clear()
+            with mock.patch.object(wp.Portal, "_brain", side_effect=Denied("Weltlabor zuerst stoppen")), self.assertRaises(Denied):
+                self.portal.call("learning.start")  # the running brain said no: nothing is started behind its back
+            self.assertEqual(calls, [])
+            with mock.patch.object(wp.Portal, "_brain", side_effect=TimeoutError("timed out")):  # it hangs
+                self.portal.call("learning.pause")
+                self.portal.call("learning.stop")
+                self.assertEqual(self.portal.call("status")["safety"]["reason"], "UGIN antwortet auf dem PC gerade nicht.")
+                with self.assertRaises(TimeoutError):  # a lab may be running: a start needs its word
+                    self.portal.call("learning.start")
+            self.assertEqual(calls, [("Lehrplan", "pause"), ("Dauerbetrieb", "stop"), ("Lehrplan", "stop")])
+
+    def test_an_expired_sign_in_leads_back_to_the_password(self):
+        response, _ = self.request("POST", "/login", {"password": PASSWORD})
+        pending = dict([response.getheader("Set-Cookie").split(";")[0].split("=", 1)])
+        self.clock.now += 3600
+        response, body = self.request("POST", "/2fa", {"code": "000000", "method": "totp"}, pending)
+        self.assertEqual(response.status, 400)
+        self.assertIn(b'href="/login"', body)
 
     def test_workers_page_lists_sticks_and_revokes_with_fresh_code(self):
         from ugin import workergateway

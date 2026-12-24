@@ -2,9 +2,9 @@
 
 **UGIN ist eine selbst gebaute KI für den eigenen PC.** Sie versteht Deutsch, übt selbst und antwortet ohne Cloud und ohne fremde Modell-API. Ein Projekt von Schlawois, programmiert mit Hilfe von Claude.
 
-> **Du siehst Version v0.26 vom 24.11.2026.** Das ist absichtlich ein älterer Stand: Öffentlich ist immer die Version, die zwei hinter der neuesten liegt. Die neueste ist privat.
+> **Du siehst Version v0.26 vom 24.11.2026.** Das ist absichtlich ein älterer Stand: Öffentlich ist immer die Version, die zwei hinter der neuesten liegt. Die neueste ist privat. Neuer sind nur die Oberfläche (aus Version 0.31) und kleine Korrekturen, zum Beispiel beim Rechnen mit Tausenderpunkt.
 >
-> Interne Berichte, Übergaben, Anforderungstexte und die Liste offener Punkte der Abschottung fehlen hier. Darum führen manche Verweise in den Anleitungen ins Leere. Die Paketnummer im Code (0.19.0) zählt getrennt.
+> Interne Berichte, Übergaben, Anforderungstexte und die Liste offener Punkte der Abschottung fehlen hier. Darum führen manche Verweise in den Anleitungen ins Leere.
 
 ## Was UGIN kann
 
@@ -31,7 +31,7 @@ Nötig sind Linux, Python ab 3.10, NumPy, Tk und bubblewrap. Unter Mint: `sudo a
 
 ```bash
 bash install.sh   # prüft, ob alles da ist
-bash start.sh     # öffnet den Chat
+bash start.sh     # öffnet UGIN im Browser
 bash test.sh      # führt alle Tests aus
 ```
 
@@ -41,6 +41,7 @@ Dieser schnelle Start ist zum Ausprobieren gedacht und kein vollständiger Schut
 
 Manche Anleitungen sind älter als der Code. Die Zahl im Dateinamen nennt die Version, aus der sie stammen.
 
+- [Die Oberfläche: Chat, Lernen, Schutz, Mehr](docs/OBERFLAECHE-031.md)
 - [Lernen starten, anhalten, fortsetzen](docs/BETRIEB-019.md)
 - [Fächer und Fach-Experten](docs/FACHEXPERTEN-023.md)
 - [Website und USB-Sticks](docs/WEB-UND-STICKS-021.md)

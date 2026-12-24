@@ -148,7 +148,7 @@ persönlichen Daten.
 
 ### Sticks verwalten
 
-- Website → „Worker & Sticks“: angemeldete Sticks (online/offline, System,
+- Website → „Mehr“ → USB-Sticks „verwalten“: angemeldete Sticks (online/offline, System,
   Kerne, RAM, GPU), laufende Aufträge mit Fortschritt, Sperren mit frischem Code.
 - Terminal: `./web.sh sticks` (Übersicht), `./web.sh revoke freund-max` (sperren).
   Beim Sperren geht ein laufender Auftrag zurück in die Warteschlange. Jeder

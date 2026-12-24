@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -58,7 +59,8 @@ def main():
     parser.add_argument("--admin-uid", type=int, default=os.getuid())
     parser.add_argument("--owner-uid", type=int, default=os.getuid())
     parser.add_argument("--system", action="store_true")
-    parser.add_argument("--window", action="store_true")
+    parser.add_argument("--window", action="store_true",
+                        help="admin: Freigabefenster; demo/desktop: altes Fenster statt der Seite im Browser")
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument(
@@ -136,12 +138,13 @@ def main():
         demo(args)
         return
     if args.command == "desktop":
-        from .desktop import Desktop
+        from .appui import claim, join
 
-        Desktop(
-            args.socket or "/run/ugin-brain/api.sock",
-            args.usd_socket or "/run/ugin-usd/api.sock",
-        ).run()
+        # The services run on their own here: a window needs no lock and keeps no page away.
+        lock = not args.window and (claim(root / "admin") or join(root / "admin"))
+        if lock is not True:
+            show(root / "admin", args.socket or "/run/ugin-brain/api.sock",
+                 args.usd_socket or "/run/ugin-usd/api.sock", args.window, lock)
         return
     if args.command == "worldlab":
         from .app import App
@@ -375,15 +378,54 @@ def usd_gate(public, admin, stop):
     serve(public, forward, stop)
 
 
+def answers(path):
+    """Does a service listen there? A socket file alone may be left over from a UGIN that was cut off."""
+    with socket.socket(socket.AF_UNIX) as probe:
+        try:
+            probe.connect(str(path))
+        except OSError:
+            return False
+    return True
+
+
+def show(folder, brain, usd, window=False, lock=None):
+    """The owner's page in the browser until UGIN is ended; the Tk window on
+    ``--window`` or when no browser opens. ``folder``: private, holds the key.
+    ``lock``: appui.claim or join; without it UGIN runs already and has no page to open."""
+    from .appui import WINDOW, run_local
+
+    if window or not lock or not run_local(folder, brain, usd):
+        if lock:
+            lock.write(WINDOW)
+            lock.flush()
+        from tkinter import TclError
+
+        from .desktop import Desktop
+
+        try:
+            desktop = Desktop(brain, usd)
+        except TclError:
+            raise SystemExit("Hier gibt es keinen Bildschirm. Starte UGIN bitte direkt am PC.") from None
+        desktop.run()
+
+
 def demo(args):
     """Lokale Funktionsdemo ohne behauptete OS-Trennung, keine Host-Installation."""
     import shutil
 
+    from .appui import claim, join
     from .security import build_manifest
 
     root = Path(args.state).resolve()
     root.mkdir(parents=True, exist_ok=True)
     os.chmod(root, 0o700)
+    # A second ./start.sh: the services of the first one do the work.
+    lock = claim(root / "admin") or not args.window and join(root / "admin")
+    if lock is True:
+        return
+    if not lock:
+        show(root / "admin", root / "brain.sock", root / "admin" / "usd.sock", args.window)
+        return
     config = root / "demo-config"
     config.mkdir(exist_ok=True)
     if not (config / "core.json").exists():
@@ -407,9 +449,7 @@ def demo(args):
     # jailed: no network, writes only in UGIN's data, USD state hidden.
     from . import jail
 
-    admin = root / "admin"
-    admin.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(admin, 0o700)
+    admin = root / "admin"  # made private by claim()
     sockets = {"suu": root / "suu.sock", "usd": admin / "usd.sock",
                "brain": root / "brain.sock"}
     gate_stop = threading.Event()
@@ -427,7 +467,7 @@ def demo(args):
                 ) + command
             processes.append(subprocess.Popen(command, preexec_fn=die_with_demo))
             for _ in range(300):
-                if sockets[name].exists():
+                if answers(sockets[name]):
                     break
                 if processes[-1].poll() is not None:
                     raise Denied(name + " konnte nicht starten.")
@@ -444,9 +484,10 @@ def demo(args):
                     except (OSError, Denied):
                         time.sleep(0.05)
         # Decision 16: web reading only here, a fixed-code process in the online
-        # jail (portal secrets and USD state hidden); it shares only the fact
-        # base with the brain. A second instance ends at once (flock).
+        # jail (portal secrets, USD state and browser profiles hidden); it shares only
+        # the fact base with the brain. A second instance ends at once (flock).
         from .acquirer import home_for
+        from .appui import browser_folders
         from .factbase import brain_path
 
         facts = brain_path(root)
@@ -454,7 +495,7 @@ def demo(args):
         with (home_for(facts) / "acquirer.log").open("ab") as log:
             processes.append(subprocess.Popen(
                 jail.prefix("online", writable=[root],
-                            hidden=jail.guarded(root) + [jail.data_home() / "web"])
+                            hidden=jail.guarded(root) + [jail.data_home() / "web"] + browser_folders())
                 + [sys.executable, "-m", "ugin.acquirer", "run", "--facts", str(facts)],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 preexec_fn=die_with_demo))
@@ -464,9 +505,7 @@ def demo(args):
             "Freigaben nur im USD-Dialog dieses Desktops.",
             flush=True,
         )
-        from .desktop import Desktop
-
-        Desktop(root / "brain.sock", sockets["usd"]).run()
+        show(admin, root / "brain.sock", sockets["usd"], args.window, lock)
     finally:
         gate_stop.set()
         for proc in reversed(processes):
